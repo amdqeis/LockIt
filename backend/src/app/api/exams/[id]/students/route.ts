@@ -81,10 +81,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         (a) => assignedIds.has(a.questionId) && a.selectedOption !== null && a.selectedOption.trim() !== ""
       ).length;
 
-      let score: number | null = null;
-      if (s.status === "submitted") {
-        score = calculateScore(studentQuestions, s.answers).finalScore;
-      }
+      const grading = s.status === "submitted" ? calculateScore(studentQuestions, s.answers) : null;
 
       return {
         id: s.id,
@@ -103,7 +100,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         submittedAt: s.submittedAt,
         answeredCount,
         totalQuestions: studentQuestions.length,
-        score,
+        score: grading?.finalScore ?? null,
+        earnedPoints: grading?.earnedPoints ?? null,
+        totalPoints: grading?.totalPoints ?? null,
+        pendingManualCount: grading?.pendingManualCount ?? 0,
         lastSeen: (globalThis as any).studentLastHeartbeat?.get(s.id)
           ? new Date((globalThis as any).studentLastHeartbeat.get(s.id)).toISOString()
           : null,

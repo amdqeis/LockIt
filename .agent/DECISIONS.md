@@ -231,3 +231,8 @@
 - Keputusan: recoveryRequired dari server menentukan overlay pemulihan; baca status dari student pada respons sesi/waiting dengan fallback untuk kontrak lama.
 - Alasan: Jumlah pelanggaran tetap tersimpan setelah pemulihan, sehingga ambang jumlah tidak dapat dipakai sebagai penanda bahwa sesi masih harus dipulihkan.
 - Ditolak: Mereset jumlah pelanggaran atau menutup overlay hanya berdasarkan keberhasilan fullscreen tanpa konfirmasi pemulihan server. Kunci pengawas tetap memiliki prioritas.
+
+### 2026-11-16 — Nilai pada proctoring
+- Keputusan: Kartu memakai score dari grading backend dengan rincian poin; nilai yang menunggu koreksi manual diberi label sementara tanpa predikat huruf. Rata-rata dilabeli sesuai halaman/pencarian yang dimuat.
+- Alasan: Jumlah soal terisi tidak menunjukkan kebenaran jawaban, bobot, atau nilai parsial; API yang sama sudah menghitungnya sesuai penugasan soal siswa.
+- Ditolak: Menghitung nilai dari progres pengerjaan, mengasumsikan nilai hilang sebagai nol, atau menyebut rata-rata halaman sebagai rata-rata seluruh ujian.
