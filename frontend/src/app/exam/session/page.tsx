@@ -182,12 +182,10 @@ export default function ExamSessionPage() {
       setClockOffset(Date.parse(state.exam.serverTime) - Date.now());
       setOffline(false);
 
-      if (state.recoveryRequired !== undefined) {
-        setRecoveryRequired(state.recoveryRequired);
-      }
-      if (state.violationCycleCount !== undefined) {
-        setViolationCycleCount(state.violationCycleCount);
-      }
+      const recovery = state.student.recoveryRequired ?? state.recoveryRequired;
+      const cycle = state.student.violationCycleCount ?? state.violationCycleCount;
+      if (recovery !== undefined) setRecoveryRequired(recovery);
+      if (cycle !== undefined) setViolationCycleCount(cycle);
 
       const storageKey = `eduquas:exam-flags:${state.exam.id}:${state.student.id}`;
       if (flagOwner.current !== storageKey) {
@@ -254,12 +252,10 @@ export default function ExamSessionPage() {
         setSession(first);
         setClockOffset(Date.parse(first.serverTime) - Date.now());
 
-        if (first.recoveryRequired !== undefined) {
-          setRecoveryRequired(first.recoveryRequired);
-        }
-        if (first.violationCycleCount !== undefined) {
-          setViolationCycleCount(first.violationCycleCount);
-        }
+        const recovery = first.student.recoveryRequired ?? first.recoveryRequired;
+        const cycle = first.student.violationCycleCount ?? first.violationCycleCount;
+        if (recovery !== undefined) setRecoveryRequired(recovery);
+        if (cycle !== undefined) setViolationCycleCount(cycle);
       }
       setError("");
     } catch (err) {
@@ -688,9 +684,9 @@ export default function ExamSessionPage() {
   // Evaluasi overlay:
   // 1. Kunci pengawas (locked) punya prioritas tertinggi
   // 2. Jika proctoring.needsPreparation (redirect/refresh belum fullscreen): tampilkan layar persiapan
-  // 3. Jika recoveryRequired atau violationCycleCount >= 2: layar hitam pemulihan
+  // 3. Status recoveryRequired dari server menentukan layar pemulihan; jumlah pelanggaran tetap disimpan.
   // 4. Jika violationCycleCount === 1 dan belum diakui: modal peringatan siklus 1
-  const showBlackout = !locked && (recoveryRequired || violationCycleCount >= 2);
+  const showBlackout = !locked && recoveryRequired;
   const showCycleOneWarning = !locked && !showBlackout && violationCycleCount === 1 && !firstCycleAcknowledged;
   const showPreparation = !locked && !showBlackout && !showCycleOneWarning && proctoring.needsPreparation;
 

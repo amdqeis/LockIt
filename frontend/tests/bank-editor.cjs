@@ -51,10 +51,11 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     } else if (url.pathname === '/api/question-banks/bank-1/xml') {
       return route.fulfill({ status: 200, contentType: 'application/xml', body: '<?xml version="1.0"?><eduquas-bank version="1"/>' });
     } else if (url.pathname === '/api/question-banks/xml/preview') {
-      data = { title: 'Aljabar', questionCount: 1, mediaCount: 0, warnings: [] };
+      data = { title: 'Aljabar', questionCount: 1, mediaCount: 0, externalMediaCount: 0, warnings: [] };
     } else if (url.pathname === '/api/question-banks/xml/import') {
       imported = true;
-      data = { bankId: 'bank-1', draftId: 'draft-1', draftOwnedByCaller: true, alreadyImported: false };
+      bank._count.questions = 1;
+      data = { bankId: 'bank-1', draftId: null, draftOwnedByCaller: false, alreadyImported: false, questionCount: 1, warnings: [] };
     }
     return route.fulfill({ json: { success: true, data } });
   });
@@ -87,15 +88,12 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     // Batalkan dan kembali ke daftar bank
     await page.getByRole('button', { name: '← Kembali ke daftar bank soal' }).click();
     await page.locator('.drilldown-card').filter({ hasText: 'Tingkat X' }).first().click();
-    await page.getByRole('button', { name: /Kelas A/ }).click();
+    await page.getByRole('button', { name: /Matematika/ }).first().click();
 
-    // 2. Uji tombol "Preview" di tabel membuka Dialog Modal Pop-up
+    // 2. Pratinjau bank membaca data tersimpan pada halaman khusus.
     await page.getByRole('button', { name: 'Preview', exact: true }).first().click();
-    const previewModal = page.getByRole('dialog', { name: 'Pratinjau — Aljabar' });
-    await previewModal.waitFor();
-    assert.ok(await previewModal.isVisible());
-    // Tutup popup preview
-    await page.keyboard.press('Escape');
+    await page.getByRole('heading', { name: 'Aljabar', exact: true }).waitFor();
+    await page.goto(`${origin}/dashboard/bank-soal?gradeLevelId=grade-1&subjectId=subject-1`);
 
     // 3. Uji tombol "Tambah soal" dari baris bank
     await page.getByRole('button', { name: 'Tambah soal' }).first().click();
@@ -133,15 +131,16 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     const target = '/tmp/eduquas-bank-ui-test.xml';
     await file.saveAs(target);
 
-    await page.locator('input[type=file][accept^=".xml"]').setInputFiles(target);
+    await page.locator('input[type=file][accept^=".xml"]').first().setInputFiles(target);
     await page.getByRole('dialog', { name: 'Preview impor XML' }).waitFor();
     await page.getByRole('dialog', { name: 'Preview impor XML' }).getByLabel('Mata pelajaran tujuan').selectOption('subject-1');
-    await page.getByRole('button', { name: 'Impor sebagai draf' }).click();
-    await page.waitForFunction(() => !!document.querySelector('.exam-creator-entry'));
+    await page.getByRole('button', { name: 'Impor ke bank' }).click();
+    await page.getByText('1 soal berhasil diimpor dan disimpan ke bank.').waitFor();
+    await page.getByRole('link', { name: 'Lihat bank' }).waitFor();
     assert.equal(imported, true);
     assert.deepEqual(errors, []);
 
-    console.log('PASS: header Buat Soal CTA, in-place 3-step bank question editor, mathway compact CTA, popup preview, and XML controls');
+    console.log('PASS: header Buat Soal CTA, in-place 3-step bank question editor, mathway compact CTA, saved preview, and XML controls');
   } finally {
     await context.close();
     await browser.close();

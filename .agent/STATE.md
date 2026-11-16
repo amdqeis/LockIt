@@ -1,5 +1,6 @@
 # EduQuas
 
-- Status: Seluruh elemen 'Data yang perlu dipetakan' dan drilldown kelas pada Bank Soal telah dihapus tuntas dari antarmuka.
-- Hasil: Modul Bank Soal langsung menampilkan kartu Mata Pelajaran per tingkat tanpa kata 'bank bersama'; kartu dan collapsible 'Perlu dipetakan' pada Akademik, Ujian, Monitoring, dan Hasil telah dibersihkan beserta dead CSS-nya.
-- Verifikasi: Lint dan type-check frontend serta backend lulus 100% (0 error, 0 warning), audit desain impeccable lulus (0 temuan).
+- Status: XML Bank Soal selesai; warning fullscreen yang menetap setelah pemulihan juga sudah diperbaiki.
+- Pemulihan: Overlay mengikuti recoveryRequired dari server; status nested student dibaca saat sinkronisasi/refresh tanpa mereset jumlah pelanggaran.
+- Verifikasi terbaru: Uji fullscreen-recovery.cjs lulus pada Chromium dengan fullscreen asli, mencakup penolakan pemulihan, pelanggaran baru, heartbeat, refresh, dan prioritas kunci pengawas; build/type-check/lint frontend lulus.
+- Batas verifikasi: API pengujian fullscreen disimulasikan; belum deploy atau verifikasi produksi. Verifikasi XML sebelumnya memakai PostgreSQL terisolasi dan unggahan nyata sekitar 18,6 MB.

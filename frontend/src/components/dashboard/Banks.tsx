@@ -115,6 +115,13 @@ export function Banks({ teacherId }: { teacherId: string }) {
 
   // XML Import/Export states
   const [xmlFile, setXmlFile] = useState<File | null>(null);
+  const [xmlSubjectId, setXmlSubjectId] = useState("");
+  const [xmlError, setXmlError] = useState("");
+  const [xmlPreviewing, setXmlPreviewing] = useState(false);
+  const xmlRequest = useRef(0);
+  const xmlImportPending = useRef(false);
+  const [noticeBankId, setNoticeBankId] = useState<string | null>(null);
+  const [legacyImport, setLegacyImport] = useState<{ bankId: string; draftId: string } | null>(null);
   const [backup, setBackup] = useState<Backup | null>(null);
   const [notice, setNotice] = useState("");
   const [discard, setDiscard] = useState(false);
@@ -137,13 +144,15 @@ export function Banks({ teacherId }: { teacherId: string }) {
         staffApi<GradeLevel[]>("/api/academic/grade-levels"),
         staffApi<Subject[]>("/api/subjects"),
       ]);
-      if (request !== masterRequest.current) return;
+      if (request !== masterRequest.current) return false;
       setGradeLevels(levels);
       setSubjects(items);
       queryCache.set("/api/subjects", items, 300000);
       setMasterError("");
+      return true;
     } catch (err) {
       if (request === masterRequest.current) setMasterError(message(err));
+      return false;
     } finally {
       if (request === masterRequest.current) setMasterLoading(false);
     }
@@ -317,7 +326,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
     setEditor(true);
   }
 
-  async function openBank(id: string, edit: boolean, add = false) {
+  async function openBank(id: string, edit: boolean, add = false, preferredDraftId?: string) {
     setError("");
     try {
       const detail = await staffApi<Bank>(`/api/question-banks/${id}`);
@@ -336,7 +345,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
 
       let qs = (detail.questions || []).map(editable);
       if (edit) {
-        const savedDraft = detail.drafts?.find((d) => d.createdBy === teacherId);
+        const savedDraft = detail.drafts?.find((d) => d.createdBy === teacherId && (!preferredDraftId || d.id === preferredDraftId));
         if (savedDraft) {
           qs = savedDraft.content.questions;
           setDraftId(savedDraft.id);
@@ -344,7 +353,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
         }
         try {
           const local = localStorage.getItem(`eduquas:bank-draft:${teacherId}:${id}`);
-          if (local) {
+          if (local && !preferredDraftId) {
             const saved = JSON.parse(local) as {
               questions: BankQuestion[];
               draftId?: string;
@@ -521,39 +530,86 @@ export function Banks({ teacherId }: { teacherId: string }) {
     }
   }
 
+  function closeXml() {
+    if (xmlImportPending.current) return;
+    xmlRequest.current++;
+    setBackup(null);
+    setXmlFile(null);
+    setXmlPreviewing(false);
+    setXmlError("");
+  }
+
   async function prepareXml(file: File) {
+    if (xmlImportPending.current) return;
+    const request = ++xmlRequest.current;
     setError("");
+    setXmlError("");
+    setBackup(null);
+    setXmlFile(null);
+    setXmlPreviewing(true);
+    setNoticeBankId(null);
+    setLegacyImport(null);
     try {
-      setBackup(await readBankXml(file));
+      const preview = await readBankXml(file);
+      if (request !== xmlRequest.current) return;
+      setBackup(preview);
       setXmlFile(file);
+      const initial = subjects.find(s => s.id === folder && s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived);
+      setXmlSubjectId(initial?.id || "");
     } catch (e) {
-      setError(message(e));
+      if (request === xmlRequest.current) setXmlError(message(e));
+    } finally {
+      if (request === xmlRequest.current) setXmlPreviewing(false);
     }
   }
 
   async function confirmImport() {
-    const subject = subjects.find((s) => s.id === folder) || subjects[0];
+    if (xmlImportPending.current || xmlPreviewing) return;
+    const subject = subjects.find(s => s.id === xmlSubjectId && s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived);
     if (!subject || !backup || !xmlFile) return;
+    xmlImportPending.current = true;
     setBusy(true);
     setError("");
+    setXmlError("");
     try {
       const result = await importBankXml(xmlFile, subject);
       setBackup(null);
       setXmlFile(null);
-      await load();
-      if (result.alreadyImported && result.draftId && !result.draftOwnedByCaller) {
-        setNotice("XML sudah diimpor oleh guru lain dan drafnya belum disimpan ke bank.");
-        return;
+      setNoticeBankId(result.draftId ? null : result.bankId);
+      setLegacyImport(result.draftId && result.draftOwnedByCaller ? { bankId: result.bankId, draftId: result.draftId } : null);
+      const status = result.draftId
+        ? result.draftOwnedByCaller
+          ? "XML ini sudah memiliki draf lama. Buka draf untuk memeriksa dan menyimpannya."
+          : "XML ini sudah memiliki draf milik guru lain yang belum disimpan ke bank."
+        : result.alreadyImported
+          ? `XML sudah pernah diimpor. Bank saat ini berisi ${result.questionCount} soal; tidak ada soal yang ditambahkan.`
+          : `${result.questionCount} soal berhasil diimpor dan disimpan ke bank.`;
+      setNotice([status, ...result.warnings].join(" "));
+      queryCache.invalidate("/api/question-banks");
+      queryCache.invalidate("/api/subjects");
+      listRequest.current++;
+      setSelectedGradeId(subject.gradeLevelId!);
+      switchFolder(subject.id);
+      try {
+        const params = new URLSearchParams({ limit: "25", subjectId: subject.id, gradeLevelId: subject.gradeLevelId! });
+        const key = `/api/question-banks?${params}`;
+        const [fresh, masterUpdated] = await Promise.all([
+          staffApi<{ items: Bank[]; nextCursor: string | null }>(key),
+          refreshMaster(),
+        ]);
+        listRequest.current++;
+        queryCache.set(key, fresh, 60000);
+        setBanks(fresh.items);
+        setNextCursor(fresh.nextCursor);
+        setListLoading(false);
+        if (!masterUpdated) setXmlError("Hasil impor sudah diproses, tetapi jumlah bank pada mata pelajaran belum dapat diperbarui. Muat ulang halaman untuk mencoba lagi.");
+      } catch (e) {
+        setXmlError(`Hasil impor sudah diproses, tetapi daftar bank belum dapat diperbarui. ${message(e)}`);
       }
-      setNotice(
-        result.alreadyImported
-          ? "XML ini sudah pernah diimpor ke folder ini."
-          : "XML diimpor sebagai draf. Periksa soal sebelum menyimpan ke bank."
-      );
-      await openBank(result.bankId, true);
     } catch (e) {
-      setError(message(e));
+      setXmlError(message(e));
     } finally {
+      xmlImportPending.current = false;
       setBusy(false);
     }
   }
@@ -1448,6 +1504,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
             Impor XML
             <input
               type="file"
+              disabled={busy || xmlPreviewing}
               accept=".xml,application/xml,text/xml"
               onChange={(e) => {
                 if (e.target.files?.[0]) void prepareXml(e.target.files[0]);
@@ -1461,8 +1518,11 @@ export function Banks({ teacherId }: { teacherId: string }) {
         </div>
       </div>
 
+      {xmlPreviewing && <div className="loading-spinner-ring" style={{ width: 18, height: 18 }} role="status"><span className="sr-only">Memeriksa XML</span></div>}
+      {noticeBankId && <Link className="staff-secondary" href={`/dashboard/preview/bank/${noticeBankId}`}>Lihat bank</Link>}
+      {legacyImport && <MotionButton className="staff-secondary" onClick={() => void openBank(legacyImport.bankId, true, false, legacyImport.draftId)}>Buka draf</MotionButton>}
       {notice && <p role="status" className="staff-note" style={{ background: "#edfdf5", borderColor: "#c6f6d5", color: "#22543d" }}>{notice}</p>}
-      <ErrorText error={!selected && !bankOpen && !backup && !moveBank && !deleteFolder && !viewingBank ? error : ""} />
+      <ErrorText error={!selected && !bankOpen && !backup && !moveBank && !deleteFolder && !viewingBank ? xmlError || error : ""} />
 
       <motion.div
         key={`${selectedGradeId || "root"}-${folder || "all"}`}
@@ -1586,7 +1646,8 @@ export function Banks({ teacherId }: { teacherId: string }) {
                 Impor XML
                 <input
                   type="file"
-                  accept=".xml,application/xml,text/xml"
+                  disabled={busy || xmlPreviewing}
+              accept=".xml,application/xml,text/xml"
                   onChange={(e) => {
                     if (e.target.files?.[0]) void prepareXml(e.target.files[0]);
                     e.target.value = "";
@@ -1801,16 +1862,14 @@ export function Banks({ teacherId }: { teacherId: string }) {
       <Dialog
         open={!!backup}
         title="Preview impor XML"
-        onClose={() => {
-          setBackup(null);
-          setXmlFile(null);
-        }}
+        onClose={closeXml}
       >
-        <div className="staff-form">
+        <div className="staff-form" aria-busy={busy}>
           <p>
             <strong>{backup?.title}</strong> · {backup?.questionCount} soal
           </p>
-          <p>Periksa soal setelah diimpor. Gambar eksternal tetap membutuhkan jaringan.</p>
+          <p>Soal yang valid langsung disimpan ke bank pada mata pelajaran tujuan.</p>
+          {!!backup?.externalMediaCount && <p className="staff-note">Gambar eksternal tetap membutuhkan jaringan.</p>}
           {backup?.warnings.map((warning) => (
             <p className="staff-note" key={warning}>
               {warning}
@@ -1819,35 +1878,34 @@ export function Banks({ teacherId }: { teacherId: string }) {
           <label>
             Mata pelajaran tujuan
             <select
-              value={folder || ""}
-              onChange={(e) => switchFolder(e.target.value)}
+              value={xmlSubjectId}
+              disabled={busy}
+              onChange={(e) => setXmlSubjectId(e.target.value)}
               required
             >
               <option value="" disabled>Pilih mata pelajaran tujuan...</option>
-              {subjects.filter(s => s.gradeLevelId != null).map((s) => (
+              {subjects.filter(s => s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived).map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}{s.gradeLevel ? ` · ${s.gradeLevel.name}` : ""}
                 </option>
               ))}
             </select>
           </label>
-          <ErrorText error={error} />
+          <ErrorText error={xmlError || error} />
           <div className="staff-dialog-actions">
             <MotionButton
               className="staff-secondary"
-              onClick={() => {
-                setBackup(null);
-                setXmlFile(null);
-              }}
+              disabled={busy}
+              onClick={closeXml}
             >
               Batal
             </MotionButton>
             <MotionButton
               className="staff-primary"
-              disabled={busy || !folder || folder === "unassigned" || !subjects.some(s => s.id === folder && s.gradeLevelId)}
+              disabled={busy || xmlPreviewing || !subjects.some(s => s.id === xmlSubjectId && s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived)}
               onClick={() => void confirmImport()}
             >
-              {busy ? "Mengimpor…" : "Impor sebagai draf"}
+              {busy ? "Mengimpor…" : "Impor ke bank"}
             </MotionButton>
           </div>
         </div>
