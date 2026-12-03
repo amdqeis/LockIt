@@ -21,7 +21,7 @@ export function staffSend<T>(path: string, method: "POST" | "PUT" | "PATCH" | "D
   return staffApi<T>(path, { method, ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
 }
 
-export async function staffDownload(path: string): Promise<Blob> {
+export async function staffDownloadWithMetadata(path: string): Promise<{ blob: Blob; headers: Headers }> {
   let response: Response;
   try {
     response = await fetch(path, { credentials: "include", cache: "no-store" });
@@ -31,5 +31,9 @@ export async function staffDownload(path: string): Promise<Blob> {
     const body = await response.json().catch(() => null);
     throw new ApiError(body?.error?.message || "Unduhan belum dapat diproses.", body?.error?.code || "", response.status);
   }
-  return response.blob();
+  return { blob: await response.blob(), headers: response.headers };
+}
+
+export async function staffDownload(path: string): Promise<Blob> {
+  return (await staffDownloadWithMetadata(path)).blob;
 }

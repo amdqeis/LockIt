@@ -1,4 +1,4 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { z } from "zod";
 import { ValidationError } from "@/lib/errors";
 
@@ -104,9 +104,14 @@ export function parseXmlQuestionBank(xmlContent: string): ParsedExamBank {
     ignoreAttributes: false,
     attributeNamePrefix: "@_",
     trimValues: true,
+    parseTagValue: false,
+    parseAttributeValue: false,
   });
 
   let parsedXml: any;
+  if (/<!DOCTYPE|<!ENTITY/i.test(xmlContent) || XMLValidator.validate(xmlContent) !== true) {
+    throw new ValidationError("Format XML tidak valid atau mengandung deklarasi entitas");
+  }
   try {
     parsedXml = parser.parse(xmlContent);
   } catch (err: any) {
@@ -140,7 +145,10 @@ export function parseXmlQuestionBank(xmlContent: string): ParsedExamBank {
     }
 
     const imageUrl = q.image?.toString() || q["@_image"] || null;
-    const points = parseInt(q["@_points"] || "10", 10) || 10;
+    const points = q["@_points"] === undefined ? 10 : Number(q["@_points"]);
+    if (!Number.isInteger(points) || points < 1 || points > 100) {
+      throw new ValidationError(`Poin soal nomor ${idx + 1} harus berupa bilangan bulat antara 1 dan 100`);
+    }
 
     const rawOptions = q.options?.option;
     if (!rawOptions) {
@@ -156,7 +164,7 @@ export function parseXmlQuestionBank(xmlContent: string): ParsedExamBank {
     const options: ParsedOption[] = optionList.map((opt: any, optIdx: number) => {
       const label = (opt["@_label"] || String.fromCharCode(65 + optIdx)).toUpperCase();
       const isCorrect = opt["@_correct"] === "true" || opt["@_correct"] === true;
-      const optText = typeof opt === "object" ? opt["#text"] || "" : opt.toString();
+      const optText = typeof opt === "object" ? String(opt["#text"] ?? "") : String(opt);
       const optImage = opt["@_image"] || null;
 
       if (isCorrect) {

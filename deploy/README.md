@@ -2,7 +2,11 @@
 
 The production workflow runs after CI succeeds for the same commit. It expects `/srv/app/EduQuas`, Docker Compose with `--wait`, the external Docker network `caddy_net`, and an existing `backend/.env`. Configure `DATABASE_URL` for a PostgreSQL server reachable from containers (on Linux, a host database can use `host.docker.internal`), three JWT secrets, and `ALLOWED_ORIGINS` with the public HTTPS origin. Compose overrides `PORT` and `NODE_ENV` for the backend. Never commit the actual environment file.
 
-Use `Caddyfile.example` as a starting point on the existing Caddy server and attach that server to `caddy_net`. Replace the example hostname. Caddy sends `/socket.io/` to the backend; the frontend forwards `/api/` and `/uploads/exams/` to the backend on the internal Docker network. Browser requests and Socket.IO use the same public origin. The frontend's backend URL is embedded at build time; rebuild the frontend if the internal address changes.
+Use `Caddyfile.example` as a starting point on the existing Caddy server and attach that server to `caddy_net`. Replace the example hostname. Caddy sends `/api/` and `/socket.io/` directly to the backend. The frontend forwards `/uploads/exams/` to the backend using its build-time backend URL.
+
+Keep the backend port private. With Caddy as the sole trusted proxy, the production default `EDUQUAS_TRUST_PROXY_HOPS=1` uses the sanitized client IP that Caddy adds to `X-Forwarded-For`. Set `0` for direct server access without a proxy. If another infrastructure proxy is added, restrict it to trusted peers at the ingress, set the actual hop count, and confirm that two client networks reach the backend with distinct IPs before serving an exam.
+
+Admission allows 450 code validations and 450 join requests per minute per public IP. It separately limits each known browser or join identity to eight requests per endpoint per minute and shares a budget of 20 invalid code or identity attempts per IP per five minutes. These counters live in each backend process. Check connection acquisition time, query latency and HTTP 5xx under the expected 200–300-person load before selecting a production Prisma pool size. At 300 pupils, a three-second lobby poll alone adds about 100 requests per second; authenticated heartbeat uses a per-student limit.
 
 ## First installation on an empty database
 

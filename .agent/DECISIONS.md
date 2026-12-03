@@ -221,3 +221,18 @@
 - Alasan: Semua data akademik (tingkat, kelas, mata pelajaran, ujian, dan bank soal) telah terstruktur dan ditetapkan sedari awal dalam relasi hierarki, sehingga kartu penanganan data tidak terpetakan menjadi redundan dan mengacaukan antarmuka pengguna.
 - Ditolak: Mempertahankan kartu penanganan khusus 'Perlu dipetakan' di halaman manajemen dan drilldown statistik.
 
+
+### 2026-11-16 — XML bank soal langsung tersimpan dan kompatibel
+- Keputusan: Pertahankan XML EduQuas v1 (payload base64-json) dan pembaca XML lama; validasi ekspor dengan aturan impor yang sama. Impor baru menyimpan bank, soal, dan catatan media dalam satu transaksi, dengan pembersihan file baru jika gagal.
+- Alasan: Format yang ada menjaga konten rumus terstruktur dan lampiran tanpa dependensi tambahan; penyimpanan langsung mengikuti pilihan pengguna. Impor ulang tetap idempoten dan tidak menimpa edit atau menyimpan draf lama otomatis.
+- Ditolak: Mengganti format menjadi Moodle pada perbaikan ini, menebak kunci jawaban, menyimpan soal sebagian, dan menganggap uji fungsi route cukup untuk membuktikan unggahan besar. Batas file tetap 20 MB, dengan buffer transport 21 MB di kedua aplikasi agar multipart tidak terpotong.
+
+### 2026-11-16 — Status warning setelah pemulihan fullscreen
+- Keputusan: recoveryRequired dari server menentukan overlay pemulihan; baca status dari student pada respons sesi/waiting dengan fallback untuk kontrak lama.
+- Alasan: Jumlah pelanggaran tetap tersimpan setelah pemulihan, sehingga ambang jumlah tidak dapat dipakai sebagai penanda bahwa sesi masih harus dipulihkan.
+- Ditolak: Mereset jumlah pelanggaran atau menutup overlay hanya berdasarkan keberhasilan fullscreen tanpa konfirmasi pemulihan server. Kunci pengawas tetap memiliki prioritas.
+
+### 2026-11-16 — Nilai pada proctoring
+- Keputusan: Kartu memakai score dari grading backend dengan rincian poin; nilai yang menunggu koreksi manual diberi label sementara tanpa predikat huruf. Rata-rata dilabeli sesuai halaman/pencarian yang dimuat.
+- Alasan: Jumlah soal terisi tidak menunjukkan kebenaran jawaban, bobot, atau nilai parsial; API yang sama sudah menghitungnya sesuai penugasan soal siswa.
+- Ditolak: Menghitung nilai dari progres pengerjaan, mengasumsikan nilai hilang sebagai nol, atau menyebut rata-rata halaman sebagai rata-rata seluruh ujian.

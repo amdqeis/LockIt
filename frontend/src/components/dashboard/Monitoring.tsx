@@ -533,14 +533,12 @@ export function Monitoring() {
     [students]
   );
 
-  // Average score estimation
+  // Average of submitted students in the current filtered page.
   const avgScore = useMemo(() => {
-    if (!students.length) return "84.3%";
-    const answeredTotal = students.reduce((sum, s) => sum + (s.answeredCount || 0), 0);
-    const questionsTotal = students.reduce((sum, s) => sum + (s.totalQuestions || 1), 0);
-    if (!questionsTotal) return "84.3%";
-    const pct = (answeredTotal / questionsTotal) * 100;
-    return `${Math.max(60, Math.min(98, Math.round(pct * 10) / 10))}%`;
+    const scored = students.filter((s) => s.status === "submitted" && s.score != null);
+    if (!scored.length) return "—";
+    const average = scored.reduce((sum, s) => sum + s.score!, 0) / scored.length;
+    return `${Math.round(average * 10) / 10}%`;
   }, [students]);
 
   // ─── LIST VIEW JIKA BELUM MEMILIH UJIAN (3 TAHAP DRILLDOWN) ────────────────
@@ -1017,7 +1015,7 @@ export function Monitoring() {
                 <Icon name="chart" size={19} />
               </div>
               <div className="proctor-metric-info">
-                <span>Average Score</span>
+                <span title="Nilai peserta yang sudah mengumpulkan pada halaman dan pencarian ini; termasuk nilai sementara.">Average Score (page)</span>
                 <strong>{avgScore}</strong>
               </div>
             </div>
@@ -1104,10 +1102,6 @@ export function Monitoring() {
                     .map((x) => x[0])
                     .join("")
                     .toUpperCase();
-                  const pct = Math.min(
-                    100,
-                    Math.round(((s.answeredCount || 0) / (s.totalQuestions || 1)) * 100)
-                  );
                   const isOnline =
                     now > 0 &&
                     s.status !== "disconnected" &&
@@ -1177,9 +1171,6 @@ export function Monitoring() {
                         <span className="proctor-card-metric-item" title="Soal terisi">
                           <Icon name="file" size={13} /> {s.answeredCount} / {s.totalQuestions || 30}
                         </span>
-                        <span className="proctor-card-metric-item" title="Progres nilai">
-                          <Icon name="trophy" size={13} /> {pct}%
-                        </span>
                         <span
                           className={`proctor-card-metric-item ${s.violationCount > 0 ? "flagged-active" : ""}`}
                           title="Jumlah pelanggaran"
@@ -1190,13 +1181,16 @@ export function Monitoring() {
 
                       {isCompleted ? (
                         <div className="proctor-completed-box">
-                          <span className="proctor-grade-badge">{getGrade(pct)}</span>
+                          <span className="proctor-grade-badge">{s.score == null || (s.pendingManualCount ?? 0) > 0 ? "—" : getGrade(s.score)}</span>
                           <div className="proctor-completed-meta">
                             <div className="proctor-completed-score">
-                              Score: {pct}% ({s.answeredCount} / {s.totalQuestions || 30})
+                              {(s.pendingManualCount ?? 0) > 0 ? "Provisional score" : "Score"}: {s.score == null ? "—" : `${s.score}%`}
+                              {s.earnedPoints != null && s.totalPoints != null && ` (${s.earnedPoints} / ${s.totalPoints} points)`}
                             </div>
                             <div className="proctor-completed-sub">
-                              Submitted • Answers & score can be reviewed.
+                              {(s.pendingManualCount ?? 0) > 0
+                                ? `Submitted • ${s.pendingManualCount} question(s) awaiting manual grading.`
+                                : "Submitted • Answers & score can be reviewed."}
                             </div>
                           </div>
                         </div>

@@ -1,8 +1,7 @@
 import { NextRequest } from "next/server";
-import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { bankError, bankTeacher, questionSchema } from "@/lib/question-bank";
+import { bankError, bankTeacher, questionSchema, bankQuestionData } from "@/lib/question-bank";
 import { AppError } from "@/lib/errors";
 import { successResponse } from "@/lib/response";
 
@@ -28,12 +27,7 @@ export async function POST(req: NextRequest, { params }: Context) {
       const last = await tx.bankQuestion.aggregate({ where: { bankId: id }, _max: { orderIndex: true } });
       let nextOrder = (last._max.orderIndex ?? -1) + 1;
       for (const q of content.questions) {
-        const data = {
-          type: q.type, questionText: q.questionText, content: q.content === undefined ? Prisma.JsonNull : q.content as Prisma.InputJsonValue,
-          imageUrl: q.imageUrl || null, imageAlt: q.imageAlt || null, options: q.options as Prisma.InputJsonValue,
-          correctAnswer: q.correctAnswer || null, correctAnswers: q.correctAnswers == null ? Prisma.JsonNull : q.correctAnswers as Prisma.InputJsonValue,
-          points: q.points, hint: q.hint || null, hintContent: q.hintContent === undefined ? Prisma.JsonNull : q.hintContent as Prisma.InputJsonValue,
-        };
+        const data = bankQuestionData(q);
         if (q.sourceQuestionId) {
           const changed = await tx.bankQuestion.updateMany({ where: { id: q.sourceQuestionId, bankId: id }, data });
           if (!changed.count) throw new AppError("CONFLICT", "Soal yang disunting sudah dihapus.", 409);

@@ -6,6 +6,15 @@ import { AppError } from "@/lib/errors";
 
 export async function GET(req: NextRequest) {
   try {
+    const isInitialProbe = req.nextUrl.searchParams.get("initial") === "true";
+    const hasStudentToken = Boolean(
+      req.cookies.get("studentSession")?.value || req.headers.get("x-student-session")
+    );
+
+    if (isInitialProbe && !hasStudentToken) {
+      return successResponse(null);
+    }
+
     const { student } = await authenticateStudent(req);
     const exam = student.exam;
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { NextRequest } from "next/server";
 import { authenticateTeacher } from "@/lib/middleware/auth";
 import { AppError } from "@/lib/errors";
@@ -54,6 +55,18 @@ export const draftContentSchema = z.object({ questions: z.array(z.unknown()).max
   if (serialized.length > 4 * 1024 * 1024) ctx.addIssue({ code: "custom", message: "Draf terlalu besar. Kurangi isi atau gambar." });
   if (serialized.includes("data:image/")) ctx.addIssue({ code: "custom", message: "Unggah gambar sebelum menyimpan draf." });
 });
+export function bankQuestionData(q: z.infer<typeof questionSchema>) {
+  return {
+    type: q.type, questionText: q.questionText,
+    content: q.content == null ? Prisma.JsonNull : q.content as Prisma.InputJsonValue,
+    imageUrl: q.imageUrl || null, imageAlt: q.imageAlt || null,
+    options: q.options as Prisma.InputJsonValue,
+    correctAnswer: q.correctAnswer || null,
+    correctAnswers: q.correctAnswers == null ? Prisma.JsonNull : q.correctAnswers as Prisma.InputJsonValue,
+    points: q.points, hint: q.hint || null,
+    hintContent: q.hintContent == null ? Prisma.JsonNull : q.hintContent as Prisma.InputJsonValue,
+  };
+}
 export async function bankTeacher(req: NextRequest) {
   const teacher = await authenticateTeacher(req);
   if (teacher.role !== "TEACHER" && teacher.role !== "ADMIN") throw new AppError("FORBIDDEN", "Akses ditolak", 403);

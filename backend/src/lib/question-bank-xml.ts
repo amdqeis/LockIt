@@ -4,7 +4,7 @@ import { AppError } from "@/lib/errors";
 import { draftContentSchema, questionSchema } from "@/lib/question-bank";
 import { parseXmlQuestionBank } from "@/services/question-parser";
 
-const MAX_XML_SIZE = 20 * 1024 * 1024;
+export const MAX_XML_SIZE = 20 * 1024 * 1024;
 const MAX_IMAGE_SIZE = 2 * 1024 * 1024;
 const managedPath = /^(?:\/api\/question-banks\/media\/[a-z0-9-]+|\/uploads\/exams\/[a-z0-9-]+\/[a-z0-9._-]+)$/i;
 const attachmentSchema = z.object({ type: z.enum(["image/png", "image/jpeg", "image/webp"]), data: z.string().min(1).max(3 * 1024 * 1024) });
@@ -24,28 +24,85 @@ export function decodeAttachment(type: string, data: string): Buffer {
   return bytes;
 }
 function mappedQuestions(archive: BankXml, media: Record<string, string>) {
-  return archive.questions.map((value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new AppError("VALIDATION_ERROR", "Data soal dalam XML tidak valid", 400);
+  return archive.questions.map((value, index) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new AppError("VALIDATION_ERROR", `Soal nomor ${index + 1}: data soal tidak valid`, 400);
     const question = value as Record<string, unknown>;
     const mapImage = (image: unknown) => {
       if (!image) return null;
-      if (typeof image !== "string") throw new AppError("VALIDATION_ERROR", "Alamat gambar dalam XML tidak valid", 400);
-      if (managedPath.test(image) && !media[image]) throw new AppError("VALIDATION_ERROR", "Gambar yang dikelola EduQuas tidak tersedia dalam XML", 400);
+      if (typeof image !== "string") throw new AppError("VALIDATION_ERROR", `Soal nomor ${index + 1}: alamat gambar tidak valid`, 400);
+      if (managedPath.test(image) && !media[image]) throw new AppError("VALIDATION_ERROR", `Soal nomor ${index + 1}: gambar yang dikelola EduQuas tidak tersedia dalam XML`, 400);
       return media[image] || image;
     };
-    if (!Array.isArray(question.options)) throw new AppError("VALIDATION_ERROR", "Pilihan soal dalam XML tidak valid", 400);
+    if (!Array.isArray(question.options)) throw new AppError("VALIDATION_ERROR", `Soal nomor ${index + 1}: pilihan jawaban tidak valid`, 400);
     return { ...question, sourceQuestionId: undefined, imageUrl: mapImage(question.imageUrl), options: question.options.map(value => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) throw new AppError("VALIDATION_ERROR", "Pilihan soal dalam XML tidak valid", 400);
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new AppError("VALIDATION_ERROR", `Soal nomor ${index + 1}: pilihan jawaban tidak valid`, 400);
       const option = value as Record<string, unknown>;
       return { ...option, imageUrl: mapImage(option.imageUrl) };
     }) };
   });
 }
+export async function readBankXmlForm(req: Request) {
+  if (Number(req.headers.get("content-length") || 0) > MAX_XML_SIZE + 64 * 1024) {
+    throw new AppError("INVALID_XML", "Ukuran XML maksimal 20 MB", 413);
+  }
+  let form: FormData;
+  try { form = await req.formData(); }
+  catch { throw new AppError("INVALID_XML", "Unggahan XML tidak lengkap atau multipart tidak valid. Pilih ulang file XML.", 400); }
+  const file = form.get("file");
+  if (file instanceof File && file.size > MAX_XML_SIZE) {
+    throw new AppError("INVALID_XML", "Ukuran XML maksimal 20 MB", 413);
+  }
+  if (!(file instanceof File) || !file.size) {
+    throw new AppError("INVALID_XML", "Pilih XML berukuran 1 byte hingga 20 MB", 400);
+  }
+  return { form, bytes: Buffer.from(await file.arrayBuffer()) };
+}
+
+function xmlValidationError(err: unknown): never {
+  if (!(err instanceof z.ZodError)) throw err;
+  const issue = err.issues[0];
+  const path = issue.path;
+  const location = path[0] === "questions" && typeof path[1] === "number"
+    ? `Soal nomor ${path[1] + 1}${path.length > 2 ? ` (${path.slice(2).join(".")})` : ""}`
+    : path.join(".") || "Isi bank soal";
+  throw new AppError("INVALID_XML", `${location}: ${issue.message}`, 400);
+}
+
+export function externalBankMediaCount(archive: BankXml): number {
+  const urls = new Set<string>();
+  for (const value of archive.questions) {
+    const q = value as { imageUrl?: string; options: { imageUrl?: string }[] };
+    for (const url of [q.imageUrl, ...q.options.map(o => o.imageUrl)]) {
+      if (url && /^https?:\/\//i.test(url)) urls.add(url);
+    }
+  }
+  return urls.size;
+}
+
+function validateArchive(raw: unknown): BankXml {
+  try {
+    const archive = archiveSchema.parse(raw);
+    const placeholder: Record<string, string> = Object.create(null);
+    for (const [url, attachment] of Object.entries(archive.media)) {
+      if (!managedPath.test(url)) throw new AppError("INVALID_XML", "Alamat media dalam XML tidak didukung", 400);
+      try { decodeAttachment(attachment.type, attachment.data); }
+      catch (err) { throw new AppError("INVALID_IMAGE", `Media ${url}: ${(err as Error).message}`, 400); }
+      placeholder[url] = "/api/question-banks/media/00000000-0000-4000-8000-000000000000";
+    }
+    materializeBankXml(archive, placeholder);
+    return archive;
+  } catch (err) { return xmlValidationError(err); }
+}
+
 export function validateBankXml(xml: Buffer): BankXml {
   if (!xml.length || xml.length > MAX_XML_SIZE) throw new AppError("INVALID_XML", "Ukuran XML maksimal 20 MB", 400);
-  const text = xml.toString("utf8");
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(xml); }
+  catch { throw new AppError("INVALID_XML", "XML harus menggunakan encoding UTF-8", 400); }
   if (/<!DOCTYPE|<!ENTITY/i.test(text) || XMLValidator.validate(text) !== true) throw new AppError("INVALID_XML", "Format XML tidak valid atau mengandung deklarasi entitas", 400);
-  const document = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_", processEntities: false }).parse(text);
+  const document = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_", processEntities: false, parseTagValue: false, parseAttributeValue: false }).parse(text);
+  const roots = Object.keys(document).filter(key => !key.startsWith("?"));
+  if (roots.length !== 1) throw new AppError("INVALID_XML", "XML harus memiliki tepat satu root bank soal", 400);
   let raw: unknown;
   if (document.exam) {
     const old = parseXmlQuestionBank(text);
@@ -64,22 +121,18 @@ export function validateBankXml(xml: Buffer): BankXml {
     try { raw = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); }
     catch { throw new AppError("INVALID_XML", "Isi XML tidak valid", 400); }
   }
-  const archive = archiveSchema.parse(raw);
-  const placeholder: Record<string, string> = Object.create(null);
-  for (const [url, attachment] of Object.entries(archive.media)) {
-    if (!managedPath.test(url)) throw new AppError("INVALID_XML", "Alamat media dalam XML tidak didukung", 400);
-    decodeAttachment(attachment.type, attachment.data);
-    placeholder[url] = "/api/question-banks/media/00000000-0000-4000-8000-000000000000";
-  }
-  const questions = z.array(questionSchema).min(1).max(200).parse(mappedQuestions(archive, placeholder));
-  draftContentSchema.parse({ questions });
-  return archive;
+  return validateArchive(raw);
 }
 export function materializeBankXml(archive: BankXml, media: Record<string, string>) {
-  return z.array(questionSchema).min(1).max(200).parse(mappedQuestions(archive, media));
+  try {
+    const questions = z.object({ questions: z.array(questionSchema).min(1).max(200) }).parse({ questions: mappedQuestions(archive, media) }).questions;
+    draftContentSchema.parse({ questions });
+    return questions;
+  } catch (err) { return xmlValidationError(err); }
 }
 export function makeBankXml(archive: BankXml): Buffer {
-  const payload = Buffer.from(JSON.stringify(archive), "utf8").toString("base64");
+  const validated = validateArchive(archive);
+  const payload = Buffer.from(JSON.stringify(validated), "utf8").toString("base64");
   const xml = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><eduquas-bank version="1"><payload encoding="base64-json">${payload}</payload></eduquas-bank>`, "utf8");
   if (xml.length > MAX_XML_SIZE) throw new AppError("XML_TOO_LARGE", "Bank terlalu besar untuk satu XML; batas ekspor adalah 20 MB", 400);
   return xml;

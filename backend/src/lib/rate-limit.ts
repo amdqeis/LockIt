@@ -1,22 +1,24 @@
+import { isIP } from "node:net";
+
 interface RateLimitRecord {
   count: number;
   resetTime: number;
 }
 
-const rateLimitStore = new Map<string, RateLimitRecord>();
-
-// Cleanup stale keys every 5 minutes
-if (typeof setInterval !== "undefined") {
+function createRateLimitStore() {
+  const store = new Map<string, RateLimitRecord>();
   const timer = setInterval(() => {
     const now = Date.now();
-    for (const [key, record] of rateLimitStore.entries()) {
-      if (now > record.resetTime) {
-        rateLimitStore.delete(key);
-      }
+    for (const [key, record] of store) {
+      if (now >= record.resetTime) store.delete(key);
     }
   }, 5 * 60 * 1000);
-  if (timer.unref) timer.unref();
+  timer.unref();
+  return store;
 }
+
+const runtime = globalThis as typeof globalThis & { eduquasRateLimits?: Map<string, RateLimitRecord> };
+const rateLimitStore = (runtime.eduquasRateLimits ??= createRateLimitStore());
 
 export interface RateLimitOptions {
   windowMs: number;
@@ -33,45 +35,30 @@ export interface RateLimitResult {
 }
 
 export function checkRateLimit(identifier: string, options: RateLimitOptions): RateLimitResult {
+  return readRateLimit(identifier, options, true);
+}
+
+export function peekRateLimit(identifier: string, options: RateLimitOptions): RateLimitResult {
+  return readRateLimit(identifier, options, false);
+}
+
+function readRateLimit(identifier: string, options: RateLimitOptions, consume: boolean): RateLimitResult {
   const { windowMs, max, keyPrefix = "" } = options;
   const key = `${keyPrefix}:${identifier}`;
   const now = Date.now();
-
-  const record = rateLimitStore.get(key);
-
-  if (!record || now > record.resetTime) {
-    const newRecord: RateLimitRecord = {
-      count: 1,
-      resetTime: now + windowMs,
-    };
-    rateLimitStore.set(key, newRecord);
-    return {
-      success: true,
-      limit: max,
-      remaining: max - 1,
-      resetTime: newRecord.resetTime,
-      retryAfterSeconds: 0,
-    };
+  const stored = rateLimitStore.get(key);
+  const record = stored && now < stored.resetTime ? stored : { count: 0, resetTime: now + windowMs };
+  const allowed = record.count < max;
+  if (allowed && consume) {
+    record.count += 1;
+    rateLimitStore.set(key, record);
   }
-
-  if (record.count >= max) {
-    const retryAfterSeconds = Math.max(1, Math.ceil((record.resetTime - now) / 1000));
-    return {
-      success: false,
-      limit: max,
-      remaining: 0,
-      resetTime: record.resetTime,
-      retryAfterSeconds,
-    };
-  }
-
-  record.count += 1;
   return {
-    success: true,
+    success: allowed,
     limit: max,
-    remaining: max - record.count,
+    remaining: Math.max(0, max - record.count),
     resetTime: record.resetTime,
-    retryAfterSeconds: 0,
+    retryAfterSeconds: allowed ? 0 : Math.max(1, Math.ceil((record.resetTime - now) / 1000)),
   };
 }
 
@@ -86,15 +73,31 @@ export function normalizeIp(ip: string): string {
   return cleaned || "127.0.0.1";
 }
 
+export const CLIENT_IP_HEADER = "x-eduquas-client-ip";
+
+function validatedIp(address?: string | null): string | null {
+  if (!address?.trim()) return null;
+  const normalized = normalizeIp(address);
+  if (isIP(normalized) === 4) return normalized;
+  if (isIP(normalized) === 6) {
+    const [addressWithoutZone] = normalized.split("%", 1);
+    return new URL(`http://[${addressWithoutZone}]/`).hostname.slice(1, -1);
+  }
+  return null;
+}
+
+export function resolveClientIp(
+  forwarded: string | string[] | undefined,
+  remoteAddress: string | undefined,
+  trustedHops: number,
+): string {
+  const chain = typeof forwarded === "string" ? forwarded.split(",") : [];
+  const selected = trustedHops > 0 && chain.length >= trustedHops
+    ? validatedIp(chain[chain.length - trustedHops])
+    : null;
+  return selected ?? validatedIp(remoteAddress) ?? "127.0.0.1";
+}
+
 export function getClientIp(headers: Headers): string {
-  const forwarded = headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0].trim();
-    return normalizeIp(first);
-  }
-  const realIp = headers.get("x-real-ip");
-  if (realIp) {
-    return normalizeIp(realIp);
-  }
-  return "127.0.0.1";
+  return validatedIp(headers.get(CLIENT_IP_HEADER)) ?? "127.0.0.1";
 }
