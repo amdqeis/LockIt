@@ -2,41 +2,35 @@ import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyStudentSessionToken } from "@/lib/auth";
 import { successResponse, errorResponse } from "@/lib/response";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { getClientIp } from "@/lib/rate-limit";
+import { checkAdmissionIdentity, checkAdmissionNetwork, recordAdmissionFailure } from "@/lib/admission-rate-limit";
+import { findBrowserIdentity } from "@/lib/browser-identity";
 import { createRequestLogger } from "@/lib/logger";
 
 // GET /api/join/validate?code=ABC123
 // Digunakan oleh halaman / untuk memvalidasi kode ujian sebelum siswa mengisi nama + NISN.
-// Rate limit lebih longgar dari POST /api/join (10x / 5 menit vs 5x / 5 menit).
 export async function GET(req: NextRequest) {
   const log = createRequestLogger(req.headers.get("x-request-id") ?? undefined);
   try {
     const clientIp = getClientIp(req.headers);
 
-    // Rate limit: 10x per 5 menit per IP
-    const rateLimit = checkRateLimit(clientIp, {
-      windowMs: 5 * 60 * 1000,
-      max: 10,
-      keyPrefix: "join:validate",
-    });
-
-    if (!rateLimit.success) {
-      return errorResponse(
-        "TOO_MANY_REQUESTS",
-        "Terlalu banyak percobaan. Coba lagi beberapa menit lagi.",
-        429,
-        { retryAfter: rateLimit.retryAfterSeconds }
-      );
-    }
+    const networkLimit = checkAdmissionNetwork(clientIp, "validate");
+    if (networkLimit) return networkLimit;
 
     const code = req.nextUrl.searchParams.get("code");
     const normalizedCode = code?.trim() ?? "";
     if (!/^[A-Za-z0-9]{6}$/.test(normalizedCode)) {
-      return errorResponse("INVALID_CODE", "Kode ujian harus terdiri dari 6 karakter huruf atau angka.", 400);
+      return recordAdmissionFailure(clientIp, errorResponse("INVALID_CODE", "Kode ujian harus terdiri dari 6 karakter huruf atau angka.", 400));
     }
 
-    const exam = await prisma.exam.findFirst({
-      where: { accessCode: { equals: normalizedCode.toUpperCase() } },
+    const browser = await findBrowserIdentity(req);
+    if (browser) {
+      const identityLimit = checkAdmissionIdentity(`browser:${browser.id}`, "validate");
+      if (identityLimit) return identityLimit;
+    }
+
+    const exam = await prisma.exam.findUnique({
+      where: { accessCode: normalizedCode.toUpperCase() },
       select: {
         id: true,
         title: true,
@@ -47,9 +41,8 @@ export async function GET(req: NextRequest) {
     });
 
     if (!exam) {
-      return errorResponse("EXAM_NOT_FOUND", "Kode ujian tidak ditemukan", 404);
+      return recordAdmissionFailure(clientIp, errorResponse("EXAM_NOT_FOUND", "Kode ujian tidak ditemukan", 404));
     }
-
 
     if (exam.status === "ended" || exam.status === "archived") {
       return errorResponse("EXAM_ENDED", "Ujian telah berakhir", 410);

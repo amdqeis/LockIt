@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import type { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 
@@ -30,42 +31,52 @@ export async function associateStudentWithBrowser(
   studentNisn?: string
 ): Promise<void> {
   const existingIdentity = await findBrowserIdentity(req);
-  if (existingIdentity) {
-    await prisma.$transaction(async (tx) => {
-      await tx.browserStudent.upsert({
-        where: { browserId_studentId: { browserId: existingIdentity.id, studentId } },
-        create: { browserId: existingIdentity.id, studentId },
-        update: {},
-      });
-      if (studentName || studentNisn) {
-        await tx.browserIdentity.update({
-          where: { id: existingIdentity.id },
-          data: {
-            ...(studentName ? { lastStudentName: studentName } : {}),
-            ...(studentNisn ? { lastStudentNisn: studentNisn } : {}),
-          },
-        });
-      }
+  const token = await prisma.$transaction((tx) =>
+    linkStudentToBrowser(tx, existingIdentity?.id, studentId, studentName, studentNisn));
+  setBrowserIdentityCookie(response, token);
+}
+
+export async function linkStudentToBrowser(
+  tx: Prisma.TransactionClient,
+  browserId: string | undefined,
+  studentId: string,
+  studentName?: string,
+  studentNisn?: string,
+): Promise<string | undefined> {
+  if (browserId) {
+    await tx.browserStudent.upsert({
+      where: { browserId_studentId: { browserId, studentId } },
+      create: { browserId, studentId },
+      update: {},
     });
-    return;
+    if (studentName || studentNisn) {
+      await tx.browserIdentity.update({
+        where: { id: browserId },
+        data: {
+          ...(studentName ? { lastStudentName: studentName } : {}),
+          ...(studentNisn ? { lastStudentNisn: studentNisn } : {}),
+        },
+      });
+    }
+    return undefined;
   }
 
   const token = crypto.randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + BROWSER_IDENTITY_TTL_SECONDS * 1000);
-  await prisma.$transaction(async (tx) => {
-    const identity = await tx.browserIdentity.create({
-      data: {
-        tokenHash: hashBrowserToken(token),
-        expiresAt,
-        lastStudentName: studentName || null,
-        lastStudentNisn: studentNisn || null,
-      },
-    });
-    await tx.browserStudent.create({
-      data: { browserId: identity.id, studentId },
-    });
+  await tx.browserIdentity.create({
+    data: {
+      tokenHash: hashBrowserToken(token),
+      expiresAt,
+      lastStudentName: studentName || null,
+      lastStudentNisn: studentNisn || null,
+      students: { create: { studentId } },
+    },
   });
+  return token;
+}
 
+export function setBrowserIdentityCookie(response: NextResponse, token: string | undefined) {
+  if (!token) return;
   response.cookies.set(BROWSER_IDENTITY_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",

@@ -93,8 +93,8 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
-    void api<Waiting>("/api/exam-session/waiting").then(value => {
-      if (!active) return;
+    void api<Waiting | null>("/api/exam-session/waiting?initial=true").then(value => {
+      if (!active || !value) return;
       const isExamInProgress = ["active", "disconnected"].includes(value.student.status) && value.exam.status === "active";
       if (isExamInProgress) {
         router.replace("/exam/session");

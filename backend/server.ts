@@ -7,6 +7,7 @@ import next from "next";
 import { Server as SocketIOServer } from "socket.io";
 import { verifyAccessToken, verifyStudentSessionToken, hashStudentToken } from "./src/lib/auth";
 import { prisma } from "./src/lib/prisma";
+import { CLIENT_IP_HEADER, resolveClientIp } from "./src/lib/rate-limit";
 import { rescheduleActiveExamsOnBoot, cleanupExpiredTokens } from "./src/lib/scheduler";
 import {
   isMaintenanceActive,
@@ -19,6 +20,10 @@ import {
 const dev = process.env.NODE_ENV !== "production";
 const hostname = "localhost";
 const port = parseInt(process.env.PORT || "3001", 10);
+const trustedProxyHops = Number(process.env.EDUQUAS_TRUST_PROXY_HOPS ?? (dev ? "0" : "1"));
+if (!Number.isSafeInteger(trustedProxyHops) || trustedProxyHops < 0) {
+  throw new Error("EDUQUAS_TRUST_PROXY_HOPS must be a non-negative integer");
+}
 
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
@@ -33,6 +38,7 @@ app.prepare().then(async () => {
   });
 
   const httpServer = createServer(async (req, res) => {
+    req.headers[CLIENT_IP_HEADER] = resolveClientIp(req.headers["x-forwarded-for"], req.socket.remoteAddress, trustedProxyHops);
     const isWrite = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method || "");
     if (isWrite) {
       incrementActiveWrites();
