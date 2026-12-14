@@ -46,8 +46,9 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .entry-hero { min-height: calc(100svh - 76px); display: flex; flex-direction: column; justify-content: space-between; will-change: transform, opacity; }
 .site-header { display: flex; justify-content: center; margin-bottom: 24px; flex: none; }
 .brand-logo { display: block; width: 176px; height: auto; }
-.staff-entry-link { margin: 32px auto 0; text-align: center; font-size: 13px; color: #62626c; }
-.staff-entry-link a { color: inherit; text-underline-offset: 3px; }
+.staff-entry-link { margin: 8px 0 0; text-align: right; font-size: 13px; color: #62626c; }
+.staff-entry-link a { color: inherit; text-underline-offset: 3px; transition: color 140ms ease; }
+.staff-entry-link a:hover, .staff-entry-link a:focus-visible { color: #62518d; }
 .entry { width: min(100%, 620px); margin: auto; display: flex; flex-direction: column; justify-content: center; }
 .scroll-cue-wrap { display: flex; justify-content: center; padding-top: 24px; }
 .scroll-cue-button { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 550; transition: background-color 140ms ease, color 140ms ease, transform 140ms ease; }

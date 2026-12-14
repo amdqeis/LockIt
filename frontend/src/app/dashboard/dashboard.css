@@ -881,6 +881,29 @@ math-field::part(menu-toggle) {
   margin-top: 20px;
   color: #62518d;
   font-size: 11px;
+  transition: color 140ms ease;
+}
+.staff-login-panel > a:hover,
+.staff-login-panel > a:focus-visible {
+  color: #3f315f;
+}
+.staff-login-password {
+  position: relative;
+}
+.staff-login .staff-login-password input {
+  padding-right: 88px;
+}
+.staff-login .staff-password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 6px;
+  background: transparent;
+  color: #62518d;
 }
 .staff-loading {
   align-content: center;

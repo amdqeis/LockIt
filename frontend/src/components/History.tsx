@@ -7,7 +7,6 @@ import {
   motion,
   useReducedMotion,
   useScroll,
-  useSpring,
   useTransform,
 } from "framer-motion";
 import { MotionButton } from "@/components/MotionButton";
@@ -60,16 +59,10 @@ export function History({ revision }: { onResume?: () => Promise<void>; revision
     target: sectionRef,
     offset: ["start end", "start 0.12"],
   });
-  const smoothProgress = useSpring(scrollYProgress, {
-    stiffness: 135,
-    damping: 24,
-    mass: 0.8,
-  });
-
-  const cardY = useTransform(smoothProgress, [0, 1], [110, 0]);
-  const cardScale = useTransform(smoothProgress, [0, 1], [0.84, 1]);
-  const cardOpacity = useTransform(smoothProgress, [0, 0.45, 1], [0.18, 0.8, 1]);
-  const cardRadius = useTransform(smoothProgress, [0, 1], [32, 16]);
+  const cardY = useTransform(scrollYProgress, [0, 1], [110, 0]);
+  const cardScale = useTransform(scrollYProgress, [0, 1], [0.96, 1]);
+  const cardOpacity = useTransform(scrollYProgress, [0, 0.45, 1], [0.18, 0.8, 1]);
+  const cardRadius = useTransform(scrollYProgress, [0, 1], [32, 16]);
 
   const [items, setItems] = useState<Entry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);

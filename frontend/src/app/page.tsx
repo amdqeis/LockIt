@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { api, post, ApiError, type Waiting } from "@/lib/api";
 import { History } from "@/components/History";
 import { MotionButton } from "@/components/MotionButton";
-import { AnimatePresence, LayoutGroup, motion, useAnimate, useReducedMotion, useScroll, useSpring, useTransform } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion, useAnimate, useReducedMotion, useScroll, useTransform } from "framer-motion";
 
 type Step = "code" | "identity" | "confirmation" | "waiting";
 type Validation = { exam: { title: string; durationMinutes: number; status: string } };
@@ -52,14 +52,9 @@ export default function Home() {
     target: heroRef,
     offset: ["start start", "end start"],
   });
-  const smoothHeroProgress = useSpring(heroScrollProgress, {
-    stiffness: 155,
-    damping: 26,
-    mass: 0.8,
-  });
-  const entryScale = useTransform(smoothHeroProgress, [0, 1], [1, 0.92]);
-  const entryOpacity = useTransform(smoothHeroProgress, [0, 0.85], [1, 0.25]);
-  const entryY = useTransform(smoothHeroProgress, [0, 1], [0, -28]);
+  const entryScale = useTransform(heroScrollProgress, [0, 1], [1, 0.92]);
+  const entryOpacity = useTransform(heroScrollProgress, [0, 0.85], [1, 0.25]);
+  const entryY = useTransform(heroScrollProgress, [0, 1], [0, -28]);
 
   const scrollToHistory = useCallback(() => {
     const target = document.getElementById("riwayat-ujian");
@@ -221,6 +216,7 @@ export default function Home() {
               <motion.div ref={codeFieldScope} className="code-field"><div className="code-slots" aria-hidden="true">{Array.from({ length: 6 }, (_, index) => <span key={index} />)}</div><input ref={codeRef} id="exam-code" value={code} onChange={event => { interacted.current = true; setCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)); setError(""); setField(null); }} maxLength={6} autoComplete="off" autoCapitalize="characters" spellCheck={false} aria-invalid={field === "code"} aria-describedby={field === "code" ? "code-hint form-error" : "code-hint"} /></motion.div>
               <p className="hint" id="code-hint">6 huruf atau angka</p>{error && <p className="error" role="alert" id="form-error">{error}</p>}
               <MotionButton className="primary-button" type="submit" disabled={busy} aria-busy={busy}>{busy ? "Memeriksa kode…" : "Lanjutkan"}</MotionButton>
+              <div className="staff-entry-link"><Link href="/login">Masuk sebagai guru</Link></div>
             </form></>}
           {step === "identity" && <><MotionButton className="back-button" type="button" onClick={() => { setStep("code"); setError(""); requestAnimationFrame(() => codeRef.current?.focus()); }}>← Kembali ke kode</MotionButton><h1 id="entry-title">Isi identitas</h1><p className="lead">{exam?.title || waiting?.exam.title || "Ujian"}</p>
             <form onSubmit={confirmIdentity} noValidate className="identity-form"><label htmlFor="student-name">Nama lengkap</label><input ref={nameRef} id="student-name" value={name} maxLength={100} autoComplete="name" placeholder="Masukkan nama lengkap" onChange={event => { nameEdited.current = true; setName(event.target.value); setError(""); setField(null); }} aria-invalid={field === "name"} aria-describedby={field === "name" ? "identity-error" : undefined} />
@@ -252,6 +248,5 @@ export default function Home() {
       </div>
     </motion.div>
     <History revision={revision} onResume={restore} />
-    <motion.footer className="staff-entry-link" initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduceMotion ? 0 : .32 }}><Link href="/login">Masuk sebagai guru</Link></motion.footer>
   </main>;
 }

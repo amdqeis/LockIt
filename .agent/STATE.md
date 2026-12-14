@@ -11,6 +11,10 @@
 - Form tambah mapel kini dua kolom: daftar mapel tingkat di kiri, input kanan dengan autocomplete, blok duplikat persis, dan peringatan ejaan mirip; bertumpuk di layar kecil.
 - Verifikasi dashboard: lint dan build/type-check frontend lulus; halaman kelas-mapel lokal aktif di port 3000.
 - Judul tingkat diperbesar menjadi 24px; ikon pensil kini tepat di samping teks dengan tombol transparan. Build terbaru lulus, frontend/backend lokal merespons HTTP 200.
+- Tautan Masuk sebagai guru dipindah tepat di bawah tombol Lanjutkan pada form kode ujian dan diratakan ke kanan.
+- Login guru memakai judul Login sebagai guru, toggle ikon mata tampil/sembunyikan password, serta tautan Bukan guru? Masukkan kode ujian. Kedua tautan masuk mendapat warna hover/focus.
+- Animasi hero dan kartu Riwayat Ujian mengikuti progres scroll langsung tanpa spring delay; perubahan scale kartu diperkecil menjadi 0.96–1 agar lebih halus jaraknya.
+- Header overview dashboard disederhanakan menjadi judul Dashboard Guru tanpa eyebrow, sapaan, atau kalimat pendukung.
 - Pemulihan: Overlay mengikuti recoveryRequired dari server; status nested student dibaca saat sinkronisasi/refresh tanpa mereset jumlah pelanggaran.
 - Verifikasi terbaru: Uji fullscreen-recovery.cjs lulus pada Chromium dengan fullscreen asli, mencakup penolakan pemulihan, pelanggaran baru, heartbeat, refresh, dan prioritas kunci pengawas; build/type-check/lint frontend lulus.
 - Batas verifikasi: API pengujian fullscreen disimulasikan; belum deploy atau verifikasi produksi. Verifikasi XML sebelumnya memakai PostgreSQL terisolasi dan unggahan nyata sekitar 18,6 MB.
