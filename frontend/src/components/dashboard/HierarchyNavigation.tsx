@@ -1,18 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
 import { motionTokens } from "@/lib/motion";
 import { Icon } from "./Dashboard";
 
 export function useHierarchyNavigation() {
-  const read = () => {
-    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-    return { grade: params.get("gradeLevelId") || "", classroom: params.get("classroomId") || "" };
-  };
-  const [selection, setSelection] = useState(read);
+  const searchParams = useSearchParams();
+  const gradeQuery = searchParams.get("gradeLevelId") || "";
+  const classroomQuery = searchParams.get("classroomId") || "";
+  const [selection, setSelection] = useState({ grade: gradeQuery, classroom: classroomQuery });
   useEffect(() => {
-    const restore = () => setSelection(read());
+    const restore = () => {
+      const params = new URLSearchParams(window.location.search);
+      setSelection({ grade: params.get("gradeLevelId") || "", classroom: params.get("classroomId") || "" });
+    };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);

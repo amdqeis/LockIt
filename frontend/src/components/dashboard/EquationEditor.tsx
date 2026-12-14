@@ -3,72 +3,107 @@
 import { Extension, Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps } from "@tiptap/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import katex from "katex";
 import type { MathfieldElement } from "mathlive";
 import { history, redo, undo } from "@tiptap/pm/history";
 import { keymap } from "@tiptap/pm/keymap";
 
-export interface MathwaySymbol {
-  label: string;
-  latex: string;
-  title: string;
-}
+const formulaGroups = [
+  {
+    name: "Struktur",
+    icon: "a/b",
+    templates: [
+      ["Pecahan", "\\frac{#?}{#?}"],
+      ["Pangkat", "{#?}^{#?}"],
+      ["Indeks", "{#?}_{#?}"],
+      ["Akar kuadrat", "\\sqrt{#?}"],
+      ["Akar pangkat n", "\\sqrt[#?]{#?}"],
+      ["Logaritma berbasis", "\\log_{#?}\\left(#?\\right)"],
+    ],
+  },
+  {
+    name: "Fungsi",
+    icon: "log",
+    templates: [
+      ["Logaritma", "\\log\\left(#?\\right)"],
+      ["Logaritma natural", "\\ln\\left(#?\\right)"],
+      ["Sinus", "\\sin\\left(#?\\right)"],
+      ["Kosinus", "\\cos\\left(#?\\right)"],
+      ["Tangen", "\\tan\\left(#?\\right)"],
+      ["Nilai mutlak", "\\left|#?\\right|"],
+    ],
+  },
+  {
+    name: "Kalkulus",
+    icon: "∫",
+    templates: [
+      ["Integral", "\\int_{#?}^{#?}#?"],
+      ["Penjumlahan", "\\sum_{#?}^{#?}#?"],
+      ["Limit", "\\lim_{#?}#?"],
+    ],
+  },
+  {
+    name: "Kurung dan matriks",
+    icon: "[ ]",
+    templates: [
+      ["Kurung biasa", "\\left(#?\\right)"],
+      ["Kurung siku", "\\left[#?\\right]"],
+      ["Kurung kurawal", "\\left\\{#?\\right\\}"],
+      ["Matriks 2 × 2", "\\begin{pmatrix}#?&#?\\\\#?&#?\\end{pmatrix}"],
+    ],
+  },
+  {
+    name: "Simbol",
+    icon: "±",
+    templates: [
+      ["Tambah atau kurang", "\\pm"],
+      ["Kali", "\\times"],
+      ["Bagi", "\\div"],
+      ["Kurang atau sama", "\\le"],
+      ["Lebih atau sama", "\\ge"],
+      ["Tidak sama", "\\neq"],
+      ["Mendekati", "\\approx"],
+      ["Pi", "\\pi"],
+      ["Teta", "\\theta"],
+      ["Alfa", "\\alpha"],
+      ["Beta", "\\beta"],
+      ["Tak hingga", "\\infty"],
+      ["Derajat", "{}^{\\circ}"],
+      ["Sebanding dengan", "\\propto"],
+      ["Identik", "\\equiv"],
+      ["Anggota himpunan", "\\in"],
+      ["Bukan anggota himpunan", "\\notin"],
+      ["Gabungan", "\\cup"],
+      ["Irisan", "\\cap"],
+      ["Himpunan kosong", "\\emptyset"],
+      ["Untuk semua", "\\forall"],
+      ["Terdapat", "\\exists"],
+      ["Panah kanan", "\\to"],
+      ["Implikasi", "\\Rightarrow"],
+      ["Sigma kecil", "\\sigma"],
+      ["Delta", "\\Delta"],
+      ["Lambda", "\\lambda"],
+      ["Omega", "\\omega"],
+      ["Mu", "\\mu"],
+      ["Turunan parsial", "\\partial"],
+    ],
+  },
+].map(({ name, icon, templates }) => ({
+  name,
+  icon,
+  templates: templates.map(([label, latex]) => ({
+    label,
+    latex,
+    preview: katex.renderToString(latex.replaceAll("#?", "\\square"), {
+      throwOnError: false,
+      output: "html",
+    }),
+  })),
+}));
 
-export const mathwayGroups: { name: string; symbols: MathwaySymbol[] }[] = [
-  {
-    name: "Dasar",
-    symbols: [
-      { label: "a/b", latex: "\\frac{#?}{#?}", title: "Pecahan" },
-      { label: "x²", latex: "{#?}^{2}", title: "Kuadrat" },
-      { label: "xⁿ", latex: "{#?}^{#?}", title: "Pangkat" },
-      { label: "xₙ", latex: "{#?}_{#?}", title: "Subskrip / Indeks" },
-      { label: "√x", latex: "\\sqrt{#?}", title: "Akar kuadrat" },
-      { label: "ⁿ√x", latex: "\\sqrt[#?]{#?}", title: "Akar pangkat n" },
-    ],
-  },
-  {
-    name: "Operator",
-    symbols: [
-      { label: "±", latex: "\\pm", title: "Plus-minus" },
-      { label: "×", latex: "\\times", title: "Perkalian" },
-      { label: "÷", latex: "\\div", title: "Pembagian" },
-      { label: "≤", latex: "\\le", title: "Kurang dari sama dengan" },
-      { label: "≥", latex: "\\ge", title: "Lebih dari sama dengan" },
-      { label: "≠", latex: "\\neq", title: "Tidak sama dengan" },
-      { label: "≈", latex: "\\approx", title: "Mendekati / kira-kira" },
-    ],
-  },
-  {
-    name: "Simbol & Yunani",
-    symbols: [
-      { label: "π", latex: "\\pi", title: "Pi" },
-      { label: "θ", latex: "\\theta", title: "Theta" },
-      { label: "α", latex: "\\alpha", title: "Alpha" },
-      { label: "β", latex: "\\beta", title: "Beta" },
-      { label: "∞", latex: "\\infty", title: "Tak hingga" },
-    ],
-  },
-  {
-    name: "Aljabar & Kalkulus",
-    symbols: [
-      { label: "∫", latex: "\\int_{#?}^{#?}#?", title: "Integral" },
-      { label: "∑", latex: "\\sum_{#?}^{#?}#?", title: "Sigma / Penjumlahan" },
-      { label: "lim", latex: "\\lim_{#?}#?", title: "Limit" },
-      { label: "log", latex: "\\log", title: "Logaritma" },
-      { label: "ln", latex: "\\ln", title: "Logaritma natural" },
-      { label: "|x|", latex: "|#?|", title: "Nilai mutlak" },
-    ],
-  },
-  {
-    name: "Kurung & Matriks",
-    symbols: [
-      { label: "(x)", latex: "\\left(#?\\right)", title: "Kurung biasa" },
-      { label: "[x]", latex: "\\left[#?\\right]", title: "Kurung siku" },
-      { label: "{x}", latex: "\\left\\{#?\\right\\}", title: "Kurung kurawal" },
-      { label: "[2×2]", latex: "\\begin{pmatrix}#?&#?\\\\#?&#?\\end{pmatrix}", title: "Matriks 2x2" },
-    ],
-  },
-];
+const activeMathfields = new WeakMap<HTMLElement, MathfieldElement>();
+const pendingKeyboards = new WeakSet<HTMLElement>();
 
 function EquationNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
   const container = useRef<HTMLSpanElement>(null);
@@ -87,8 +122,14 @@ function EquationNodeView({ node, updateAttributes, editor, getPos }: NodeViewPr
   useEffect(() => {
     let active = true;
     let element: MathfieldElement | null = null;
+    const surface = editor.view.dom;
     const onInput = () => {
       if (element) updateRef.current({ latex: element.value });
+    };
+    const onFocus = () => {
+      if (!element) return;
+      activeMathfields.set(surface, element);
+      if (pendingKeyboards.delete(surface)) window.mathVirtualKeyboard?.show();
     };
     const onMoveOut = (event: Event) => {
       const direction = (event as CustomEvent<{ direction: string }>).detail.direction;
@@ -98,12 +139,6 @@ function EquationNodeView({ node, updateAttributes, editor, getPos }: NodeViewPr
       event.preventDefault();
       editor.commands.focus(direction === "forward" ? pos + node.nodeSize : pos);
     };
-    const onFocus = () => {
-      if (typeof window !== "undefined") {
-        (window as unknown as { __lastFocusedMathfield?: MathfieldElement | null }).__lastFocusedMathfield = element;
-      }
-    };
-
     import("mathlive").then(({ MathfieldElement }) => {
       if (!active || !container.current) return;
       MathfieldElement.fontsDirectory = "/mathlive-fonts";
@@ -114,14 +149,15 @@ function EquationNodeView({ node, updateAttributes, editor, getPos }: NodeViewPr
       element.addEventListener("input", onInput);
       element.addEventListener("move-out", onMoveOut);
       element.addEventListener("focus", onFocus);
-      element.addEventListener("focusin", onFocus);
       container.current.appendChild(element);
       field.current = element;
 
-      if (!latexRef.current) {
-        setTimeout(() => {
-          element?.focus();
-        }, 40);
+      if (!latexRef.current || /\\placeholder\b/.test(latexRef.current)) {
+        requestAnimationFrame(() => {
+          if (!active || !element) return;
+          element.focus();
+          if (latexRef.current) element.executeCommand("moveToNextPlaceholder");
+        });
       }
     });
 
@@ -130,13 +166,7 @@ function EquationNodeView({ node, updateAttributes, editor, getPos }: NodeViewPr
       element?.removeEventListener("input", onInput);
       element?.removeEventListener("move-out", onMoveOut);
       element?.removeEventListener("focus", onFocus);
-      element?.removeEventListener("focusin", onFocus);
-      if (
-        typeof window !== "undefined" &&
-        (window as unknown as { __lastFocusedMathfield?: MathfieldElement | null }).__lastFocusedMathfield === element
-      ) {
-        (window as unknown as { __lastFocusedMathfield?: MathfieldElement | null }).__lastFocusedMathfield = null;
-      }
+      if (activeMathfields.get(surface) === element) activeMathfields.delete(surface);
       element?.remove();
       field.current = null;
     };
@@ -221,28 +251,79 @@ export function docToText(node: JSONContent): string {
   return parts.join("\n");
 }
 
+function FormulaRibbon({ id, compact, onInsert, onBlock, onKeyboard }: {
+  id: string;
+  compact: boolean;
+  onInsert: (latex: string) => void;
+  onBlock: () => void;
+  onKeyboard: () => void;
+}) {
+  const [group, setGroup] = useState(0);
+
+  return (
+    <div id={id} className="bank-formula-ribbon" role="region" aria-label="Simbol rumus">
+      <div className="bank-formula-groups" role="group" aria-label="Kategori rumus">
+        {formulaGroups.map((item, index) => (
+          <button
+            key={item.name}
+            type="button"
+            aria-pressed={group === index}
+            aria-label={item.name}
+            title={item.name}
+            onClick={() => setGroup(index)}
+          >
+            {item.icon}
+          </button>
+        ))}
+        {!compact && (
+          <button type="button" aria-label="Rumus pada baris terpisah" title="Rumus pada baris terpisah" onClick={onBlock}>▤</button>
+        )}
+        <button type="button" aria-label="Papan ketik matematika" title="Papan ketik matematika" onClick={onKeyboard}>
+          <span aria-hidden="true">⌨︎</span>
+        </button>
+      </div>
+      <div className="bank-formula-symbols" role="group" aria-label={formulaGroups[group].name}>
+        {formulaGroups[group].templates.map(template => (
+          <button
+            key={template.label}
+            type="button"
+            aria-label={template.label}
+            title={template.label}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => onInsert(template.latex)}
+          >
+            <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: template.preview }} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function EquationEditor({
   value,
   onChange,
   label,
   disabled = false,
   onImageClick,
+  imageDisabled = false,
+  compact = false,
 }: {
   value: JSONContent;
   onChange: (doc: JSONContent) => void;
   label: string;
   disabled?: boolean;
   onImageClick?: () => void;
+  imageDisabled?: boolean;
+  compact?: boolean;
 }) {
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
 
-  const [showRibbon, setShowRibbon] = useState(false);
-  const [showLatexTab, setShowLatexTab] = useState(false);
-  const [latexInput, setLatexInput] = useState("");
-  const [activeGroupIndex, setActiveGroupIndex] = useState(0);
+  const [showFormulas, setShowFormulas] = useState(false);
+  const panelId = useId();
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -256,11 +337,25 @@ export default function EquationEditor({
     ],
     content: value,
     editorProps: {
+      handleDOMEvents: {
+        focus: view => {
+          activeMathfields.delete(view.dom);
+          return false;
+        },
+        pointerdown: (view, event) => {
+          if (!(event.target instanceof Element && event.target.closest("math-field"))) {
+            activeMathfields.delete(view.dom);
+          }
+          return false;
+        },
+      },
       attributes: {
         "aria-label": label,
         class: "equation-prose",
         role: "textbox",
         "aria-multiline": "true",
+        "aria-placeholder": compact ? "Tulis pilihan jawaban" : "Klik di sini atau tekan Tab untuk mulai mengetik soal.",
+        "data-placeholder": compact ? `Tulis ${label.toLowerCase()}…` : "Klik di sini untuk mulai mengetik soal…",
       },
     },
     onUpdate: ({ editor: current }) => onChangeRef.current(current.getJSON()),
@@ -276,141 +371,148 @@ export default function EquationEditor({
     editor?.setEditable(!disabled, false);
   }, [editor, disabled]);
 
-  const insertSymbolDirectly = (latex: string) => {
-    editor?.chain().focus().insertContent({ type: "equation", attrs: { latex } }).run();
-  };
+  function insertEquation(latex = "", block = false) {
+    if (!editor) return;
+    activeMathfields.delete(editor.view.dom);
+    return editor.chain().focus().insertContent({
+      type: block ? "equationBlock" : "equation",
+      attrs: { latex: latex.replaceAll("#?", "\\placeholder{}") },
+    }).run();
+  }
 
-  const handleInsertSymbol = (latex: string) => {
-    if (typeof window !== "undefined") {
-      const lastFocused = (window as unknown as { __lastFocusedMathfield?: MathfieldElement | null }).__lastFocusedMathfield;
-      if (lastFocused && document.body.contains(lastFocused)) {
-        lastFocused.executeCommand(["insert", latex, { selectionMode: "placeholder" }]);
-        lastFocused.focus();
-        return;
-      }
+  function insertSymbol(latex: string) {
+    const field = editor && activeMathfields.get(editor.view.dom);
+    if (field?.isConnected) {
+      field.focus();
+      field.insert(latex, { format: "latex", selectionMode: "placeholder" });
+      return;
     }
-    insertSymbolDirectly(latex);
-  };
+    insertEquation(latex);
+  }
 
-  const toggleVirtualKeyboard = () => {
-    import("mathlive").then(() => {
-      if (typeof window !== "undefined" && window.mathVirtualKeyboard) {
-        if (window.mathVirtualKeyboard.visible) {
-          window.mathVirtualKeyboard.hide();
-        } else {
-          window.mathVirtualKeyboard.show();
-        }
-      }
-    });
-  };
+  function showKeyboard() {
+    if (!editor) return;
+    const surface = editor.view.dom;
+    const field = activeMathfields.get(surface);
+    if (field?.isConnected) {
+      field.focus();
+      window.mathVirtualKeyboard?.show();
+    } else {
+      pendingKeyboards.add(surface);
+      if (!insertEquation()) pendingKeyboards.delete(surface);
+    }
+  }
 
   return (
-    <div className="bank-editor-shell">
+    <div className={compact ? "bank-editor-shell bank-editor-compact" : "bank-editor-shell"}>
+      {compact && <EditorContent editor={editor} />}
       {/* Integrated WYSIWYG & Math Toolbar matching user mockup */}
-      <div className="bank-editor-toolbar" role="toolbar" aria-label="Toolbar editor pertanyaan">
-        {/* Format Dropdown */}
-        <select
-          className="bank-toolbar-select"
-          value={
-            editor?.isActive("heading", { level: 2 })
-              ? "h2"
-              : editor?.isActive("heading", { level: 3 })
-              ? "h3"
-              : "paragraph"
-          }
-          onChange={(e) => {
-            const val = e.target.value;
-            if (val === "h2") editor?.chain().focus().toggleHeading({ level: 2 }).run();
-            else if (val === "h3") editor?.chain().focus().toggleHeading({ level: 3 }).run();
-            else editor?.chain().focus().setParagraph().run();
-          }}
-          disabled={disabled}
-        >
-          <option value="paragraph">Paragraf</option>
-          <option value="h2">Judul 2</option>
-          <option value="h3">Judul 3</option>
-        </select>
+      <div className="bank-editor-toolbar" role="toolbar" aria-label={compact ? `Toolbar ${label.toLowerCase()}` : "Toolbar editor pertanyaan"}>
+        {!compact && (<>
+          {/* Format Dropdown */}
+          <select
+            className="bank-toolbar-select"
+            value={
+              editor?.isActive("heading", { level: 2 })
+                ? "h2"
+                : editor?.isActive("heading", { level: 3 })
+                ? "h3"
+                : "paragraph"
+            }
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "h2") editor?.chain().focus().toggleHeading({ level: 2 }).run();
+              else if (val === "h3") editor?.chain().focus().toggleHeading({ level: 3 }).run();
+              else editor?.chain().focus().setParagraph().run();
+            }}
+            disabled={disabled}
+          >
+            <option value="paragraph">Paragraf</option>
+            <option value="h2">Judul 2</option>
+            <option value="h3">Judul 3</option>
+          </select>
 
-        <span className="bank-toolbar-divider" aria-hidden="true" />
+          <span className="bank-toolbar-divider" aria-hidden="true" />
 
-        {/* Text Styling: B, I, U */}
-        <button
-          type="button"
-          disabled={disabled}
-          className={`bank-toolbar-btn ${editor?.isActive("bold") ? "active" : ""}`}
-          title="Tebal (Ctrl+B)"
-          aria-label="Tebal"
-          onClick={() => editor?.chain().focus().toggleBold().run()}
-        >
-          <strong>B</strong>
-        </button>
+          {/* Text Styling: B, I, U */}
+          <button
+            type="button"
+            disabled={disabled}
+            className={`bank-toolbar-btn ${editor?.isActive("bold") ? "active" : ""}`}
+            title="Tebal (Ctrl+B)"
+            aria-label="Tebal"
+            onClick={() => editor?.chain().focus().toggleBold().run()}
+          >
+            <strong>B</strong>
+          </button>
 
-        <button
-          type="button"
-          disabled={disabled}
-          className={`bank-toolbar-btn ${editor?.isActive("italic") ? "active" : ""}`}
-          title="Miring (Ctrl+I)"
-          aria-label="Miring"
-          onClick={() => editor?.chain().focus().toggleItalic().run()}
-        >
-          <em>I</em>
-        </button>
+          <button
+            type="button"
+            disabled={disabled}
+            className={`bank-toolbar-btn ${editor?.isActive("italic") ? "active" : ""}`}
+            title="Miring (Ctrl+I)"
+            aria-label="Miring"
+            onClick={() => editor?.chain().focus().toggleItalic().run()}
+          >
+            <em>I</em>
+          </button>
 
-        <button
-          type="button"
-          disabled={disabled}
-          className={`bank-toolbar-btn ${editor?.isActive("underline") ? "active" : ""}`}
-          title="Garis Bawah (Ctrl+U)"
-          aria-label="Garis Bawah"
-          onClick={() => editor?.chain().focus().toggleUnderline().run()}
-        >
-          <u>U</u>
-        </button>
+          <button
+            type="button"
+            disabled={disabled}
+            className={`bank-toolbar-btn ${editor?.isActive("underline") ? "active" : ""}`}
+            title="Garis Bawah (Ctrl+U)"
+            aria-label="Garis Bawah"
+            onClick={() => editor?.chain().focus().toggleUnderline().run()}
+          >
+            <u>U</u>
+          </button>
 
-        <span className="bank-toolbar-divider" aria-hidden="true" />
+          <span className="bank-toolbar-divider" aria-hidden="true" />
 
-        {/* Lists */}
-        <button
-          type="button"
-          disabled={disabled}
-          className={`bank-toolbar-btn ${editor?.isActive("bulletList") ? "active" : ""}`}
-          title="Daftar Poin"
-          aria-label="Daftar Poin"
-          onClick={() => editor?.chain().focus().toggleBulletList().run()}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <line x1="8" y1="6" x2="21" y2="6" />
-            <line x1="8" y1="12" x2="21" y2="12" />
-            <line x1="8" y1="18" x2="21" y2="18" />
-            <circle cx="3.5" cy="6" r="1.5" fill="currentColor" />
-            <circle cx="3.5" cy="12" r="1.5" fill="currentColor" />
-            <circle cx="3.5" cy="18" r="1.5" fill="currentColor" />
-          </svg>
-        </button>
+          {/* Lists */}
+          <button
+            type="button"
+            disabled={disabled}
+            className={`bank-toolbar-btn ${editor?.isActive("bulletList") ? "active" : ""}`}
+            title="Daftar Poin"
+            aria-label="Daftar Poin"
+            onClick={() => editor?.chain().focus().toggleBulletList().run()}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="8" y1="6" x2="21" y2="6" />
+              <line x1="8" y1="12" x2="21" y2="12" />
+              <line x1="8" y1="18" x2="21" y2="18" />
+              <circle cx="3.5" cy="6" r="1.5" fill="currentColor" />
+              <circle cx="3.5" cy="12" r="1.5" fill="currentColor" />
+              <circle cx="3.5" cy="18" r="1.5" fill="currentColor" />
+            </svg>
+          </button>
 
-        <button
-          type="button"
-          disabled={disabled}
-          className={`bank-toolbar-btn ${editor?.isActive("orderedList") ? "active" : ""}`}
-          title="Daftar Bernomor"
-          aria-label="Daftar Bernomor"
-          onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <line x1="10" y1="6" x2="21" y2="6" />
-            <line x1="10" y1="12" x2="21" y2="12" />
-            <line x1="10" y1="18" x2="21" y2="18" />
-            <path d="M4 6h2M5 6v6m-1 0h2m-2 6h2" />
-          </svg>
-        </button>
+          <button
+            type="button"
+            disabled={disabled}
+            className={`bank-toolbar-btn ${editor?.isActive("orderedList") ? "active" : ""}`}
+            title="Daftar Bernomor"
+            aria-label="Daftar Bernomor"
+            onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="10" y1="6" x2="21" y2="6" />
+              <line x1="10" y1="12" x2="21" y2="12" />
+              <line x1="10" y1="18" x2="21" y2="18" />
+              <path d="M4 6h2M5 6v6m-1 0h2m-2 6h2" />
+            </svg>
+          </button>
 
-        <span className="bank-toolbar-divider" aria-hidden="true" />
+          <span className="bank-toolbar-divider" aria-hidden="true" />
+        </>)}
 
         {/* Image Attachment Button */}
         {onImageClick && (
           <button
             type="button"
-            disabled={disabled}
+            disabled={disabled || imageDisabled}
             className="bank-toolbar-btn"
             title="Sisipkan Gambar"
             aria-label="Sisipkan Gambar"
@@ -421,198 +523,50 @@ export default function EquationEditor({
               <circle cx="8.5" cy="8.5" r="1.5" />
               <polyline points="21 15 16 10 5 21" />
             </svg>
+            {compact && "Gambar"}
           </button>
         )}
 
-        {/* Equation Mode: Klik tombol Eq langsung memunculkan box persamaan inline di teks */}
-        <button
-          type="button"
-          disabled={disabled}
-          className={`bank-toolbar-btn ${showRibbon && !showLatexTab ? "active" : ""}`}
-          title="Sisipkan persamaan matematika inline (Eq)"
-          aria-label="Persamaan Matematika"
-          onClick={() => {
-            setShowRibbon(true);
-            setShowLatexTab(false);
-            editor?.chain().focus().insertContent({ type: "equation", attrs: { latex: "" } }).run();
-          }}
-          style={{ fontWeight: 700 }}
-        >
-          Eq
-        </button>
-
-        {/* Simbol Keyboard (sejajar dengan icon Eq) */}
-        <button
-          type="button"
-          disabled={disabled}
-          className="bank-toolbar-btn"
-          title="Papan Ketik Matematika (Virtual Keyboard)"
-          aria-label="Papan Ketik Matematika"
-          onClick={toggleVirtualKeyboard}
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        <div className="bank-formula-trigger">
+          <button
+            type="button"
+            disabled={disabled || !editor}
+            className="bank-toolbar-btn bank-insert-formula"
+            title="Equation (Alt+=)"
+            onClick={() => {
+              insertEquation();
+              setShowFormulas(true);
+            }}
           >
-            <rect x="2" y="4" width="20" height="16" rx="2" ry="2" />
-            <line x1="6" y1="8" x2="6.01" y2="8" />
-            <line x1="10" y1="8" x2="10.01" y2="8" />
-            <line x1="14" y1="8" x2="14.01" y2="8" />
-            <line x1="18" y1="8" x2="18.01" y2="8" />
-            <line x1="6" y1="12" x2="6.01" y2="12" />
-            <line x1="10" y1="12" x2="10.01" y2="12" />
-            <line x1="14" y1="12" x2="14.01" y2="12" />
-            <line x1="18" y1="12" x2="18.01" y2="12" />
-            <line x1="7" y1="16" x2="17" y2="16" />
-          </svg>
-        </button>
-
-        {/* Simbol Garis Tiga (sejajar dengan icon Eq) */}
-        <button
-          type="button"
-          disabled={disabled}
-          className={`bank-toolbar-btn ${showRibbon && showLatexTab ? "active" : ""}`}
-          title="Menu Rumus / LaTeX"
-          aria-label="Menu Rumus"
-          onClick={() => {
-            if (showRibbon && showLatexTab) {
-              setShowRibbon(false);
-              setShowLatexTab(false);
-            } else {
-              setShowRibbon(true);
-              setShowLatexTab(true);
-            }
-          }}
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            <span className="bank-formula-glyph" aria-hidden="true">e</span>
+            <span>Equation</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !editor}
+            className="bank-toolbar-btn bank-formula-toggle"
+            aria-label="Tampilkan simbol rumus"
+            title="Tampilkan simbol rumus"
+            aria-expanded={showFormulas && !disabled}
+            aria-controls={showFormulas && !disabled ? panelId : undefined}
+            onClick={() => setShowFormulas(open => !open)}
           >
-            <line x1="3" y1="6" x2="21" y2="6" />
-            <line x1="3" y1="12" x2="21" y2="12" />
-            <line x1="3" y1="18" x2="21" y2="18" />
-          </svg>
-        </button>
-
-        {/* Compact Insert Buttons (also preserves Playwright selector compatibility) */}
-        <button
-          type="button"
-          disabled={disabled}
-          className="equation-icon-btn"
-          title="Sisipkan persamaan inline (Alt+=)"
-          aria-label="Sisipkan persamaan inline"
-          onClick={() => editor?.chain().focus().insertContent({ type: "equation", attrs: { latex: "" } }).run()}
-        >
-          √x
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          className="equation-icon-btn"
-          title="Sisipkan persamaan blok"
-          aria-label="Sisipkan persamaan blok"
-          onClick={() => editor?.chain().focus().insertContent({ type: "equationBlock", attrs: { latex: "" } }).run()}
-        >
-          ∑
-        </button>
+            <span aria-hidden="true">⌄</span>
+          </button>
+        </div>
       </div>
 
-      {/* Visual Mathway Formula Ribbon when Eq is active */}
-      {showRibbon && (
-        <div className="mathway-ribbon" style={{ margin: "4px 8px 8px" }}>
-          <div className="mathway-tabs" role="tablist">
-            {mathwayGroups.map((g, idx) => (
-              <button
-                key={g.name}
-                type="button"
-                className={`mathway-tab-btn ${activeGroupIndex === idx && !showLatexTab ? "active" : ""}`}
-                onClick={() => {
-                  setActiveGroupIndex(idx);
-                  setShowLatexTab(false);
-                }}
-                role="tab"
-                aria-selected={activeGroupIndex === idx && !showLatexTab}
-              >
-                {g.name}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={`mathway-tab-btn ${showLatexTab ? "active" : ""}`}
-              onClick={() => setShowLatexTab(!showLatexTab)}
-              role="tab"
-              aria-selected={showLatexTab}
-            >
-              LaTeX
-            </button>
-          </div>
-
-          {!showLatexTab ? (
-            <div className="mathway-symbols">
-              {mathwayGroups[activeGroupIndex]?.symbols.map((s) => (
-                <button
-                  type="button"
-                  key={s.label}
-                  className="mathway-symbol-btn"
-                  title={s.title}
-                  aria-label={s.title}
-                  onClick={() => handleInsertSymbol(s.latex)}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="mathway-latex-row" style={{ display: "flex", gap: "6px", alignItems: "center", padding: "4px 0" }}>
-              <input
-                type="text"
-                value={latexInput}
-                onChange={(e) => setLatexInput(e.target.value)}
-                placeholder="Ketik kode LaTeX (contoh: \frac{a}{b})"
-                className="bank-input"
-                style={{ flex: 1, height: "28px", fontSize: "11px", padding: "4px 8px" }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    if (latexInput.trim()) {
-                      handleInsertSymbol(latexInput.trim());
-                      setLatexInput("");
-                    }
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="bank-toolbar-btn active"
-                style={{ height: "28px", padding: "0 10px", fontSize: "11px" }}
-                onClick={() => {
-                  if (latexInput.trim()) {
-                    handleInsertSymbol(latexInput.trim());
-                    setLatexInput("");
-                  }
-                }}
-              >
-                Sisipkan
-              </button>
-            </div>
-          )}
-        </div>
+      {showFormulas && !disabled && (
+        <FormulaRibbon
+          id={panelId}
+          compact={compact}
+          onInsert={insertSymbol}
+          onBlock={() => insertEquation("", true)}
+          onKeyboard={showKeyboard}
+        />
       )}
 
-      {/* Editor Content Box */}
-      <EditorContent editor={editor} />
+      {!compact && <EditorContent editor={editor} />}
     </div>
   );
 }

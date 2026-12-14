@@ -1,11 +1,7 @@
 type SelectionResult = { ok: true; value: string | null } | { ok: false; message: string };
 
-/** Canonicalise the existing comma-separated wire format using the question's own options. */
-export function validateChoiceAnswer(options: unknown, selectedOption: string | null | undefined, multi: boolean): SelectionResult {
-  const raw = selectedOption?.trim().toUpperCase() || "";
-  if (!raw) return { ok: true, value: null };
-  if (!Array.isArray(options)) return { ok: false, message: "Pilihan soal tidak tersedia." };
-  const choices = options.map((option, index) => {
+function getChoiceKeys(options: unknown[]) {
+  return options.map((option, index) => {
     const fallback = String.fromCharCode(65 + index);
     if (typeof option === "string") return { id: fallback, label: fallback };
     const item = option && typeof option === "object" ? option as Record<string, unknown> : {};
@@ -13,6 +9,28 @@ export function validateChoiceAnswer(options: unknown, selectedOption: string | 
     const label = String(item.label || item.id || fallback).trim().toUpperCase();
     return { id, label };
   });
+}
+
+/** Bank keys use IDs. Saved answers use labels, with IDs supported for older answers. */
+export function toChoiceLabels(options: unknown[], value: string, source: "id" | "label"): string {
+  const choices = getChoiceKeys(options);
+  const alias = source === "id" ? "label" : "id";
+  return value.split(",")
+    .map(part => part.trim().toUpperCase())
+    .filter(Boolean)
+    .map(token => {
+      const choice = choices.find(option => option[source] === token) ?? choices.find(option => option[alias] === token);
+      return choice?.label ?? token;
+    })
+    .join(",");
+}
+
+/** Canonicalise the existing comma-separated wire format using the question's own options. */
+export function validateChoiceAnswer(options: unknown, selectedOption: string | null | undefined, multi: boolean): SelectionResult {
+  const raw = selectedOption?.trim().toUpperCase() || "";
+  if (!raw) return { ok: true, value: null };
+  if (!Array.isArray(options)) return { ok: false, message: "Pilihan soal tidak tersedia." };
+  const choices = getChoiceKeys(options);
   if (choices.some(choice => [choice.id, choice.label].some(key => key.includes(",") && key === raw))) {
     return { ok: false, message: "ID pilihan soal mengandung koma dan tidak dapat disimpan. Hubungi pengawas." };
   }

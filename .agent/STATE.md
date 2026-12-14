@@ -8,6 +8,11 @@
 - Manajemen akademik: kartu kelas menampilkan nama lebih besar dan jumlah mapel aktif di tingkat; shortcut Tambah Mapel berada di kanan tengah dan formulir merangkum mapel yang sudah terdaftar.
 - Manajemen akademik: hapus judul duplikat; heading dashboard menjadi satu-satunya judul halaman. Tampilan tingkat kini berupa judul sederhana dengan tombol ikon pensil; breadcrumb menjadi navigasi kembali.
 - Shortcut Tambah Mapel pada kartu kini berupa tombol plus bulat; tooltip muncul saat hover atau fokus keyboard.
+- Kartu kelas menambahkan shortcut Bank Soal, Ujian, dan Hasil tanpa latar lingkaran; tooltip ikon muncul saat hover atau fokus keyboard.
+- Pilihan tingkat/kelas langsung memperbarui state saat klik, sementara parameter URL tetap dipakai untuk membuka halaman langsung dan shortcut.
+- Kartu kelas kini menampilkan judul dan waktu jadwal draft terdekat per kelas; kelas tanpa jadwal menampilkan status kosong.
+- Detail kelas kini memakai folder mapel yang memperlihatkan daftar bank soal, disertai panel jadwal ujian terdekat; panel daftar kelas dihilangkan pada tampilan detail.
+- Daftar ujian per mapel kini dibagi Berlangsung, Persiapan, dan Selesai; ujian selesai terbaru tetap terlihat, sisanya/arsip di-expand.
 - Form tambah mapel kini dua kolom: daftar mapel tingkat di kiri, input kanan dengan autocomplete, blok duplikat persis, dan peringatan ejaan mirip; bertumpuk di layar kecil.
 - Verifikasi dashboard: lint dan build/type-check frontend lulus; halaman kelas-mapel lokal aktif di port 3000.
 - Judul tingkat diperbesar menjadi 24px; ikon pensil kini tepat di samping teks dengan tombol transparan. Build terbaru lulus, frontend/backend lokal merespons HTTP 200.
@@ -21,3 +26,14 @@
 - Batas verifikasi: API pengujian fullscreen disimulasikan; belum deploy atau verifikasi produksi. Verifikasi XML sebelumnya memakai PostgreSQL terisolasi dan unggahan nyata sekitar 18,6 MB.
 - Proctoring: Nilai memakai hasil grading API, termasuk bobot/parsial; koreksi manual ditandai sementara. Rata-rata mencakup peserta submitted pada halaman/pencarian aktif.
 - Verifikasi nilai: proctoring-score.cjs lulus Chromium 1440/390/320 px dengan API simulasi; score-calculation.test.ts, type-check frontend/backend, dan lint file frontend terkait lulus. Belum diuji pada data produksi.
+- Audit lanjutan nilai pada 2026-12-15 menemukan jawaban benar dinilai nol ketika ID kunci bank berbeda dari label yang tersimpan.
+- PostgreSQL terisolasi memverifikasi paket manual, acak bersama, dan acak per peserta dari dua bank dengan bobot berbeda. Total 101 tes backend dan type-check lulus.
+- Nilai dari ujian yang dilaporkan belum diverifikasi terhadap data produksi. Perubahan masih lokal.
+- Blocker deploy `68d9e6e` ditangani dengan mengembalikan dua file migrasi historis yang sudah tercatat di PostgreSQL production. Pemeriksaan baca saja mencocokkan seluruh 11 checksum sebelum rilis.
+- Bank Soal: petunjuk mengetik tampil di area pertanyaan kosong. Rumus langsung disisipkan di editor, dengan bilah simbol ringkas yang dapat dilipat.
+- Pilihan jawaban mendukung gambar dan rumus dalam satu opsi. Uji browser dengan API simulasi mencakup pratinjau, simpan draf, dan ketikan selama unggahan.
+- Impor XML kini dimulai dari baris bank, menampilkan tingkat/mapel/nama bank sebagai tujuan, lalu menambahkan soal ke bank terpilih dengan pencegahan impor file ganda.
+- Type-check backend dan frontend lulus setelah generate Prisma dan `next typegen`; integrasi impor ke bank terpilih belum diuji. Migrasi lokal belum diterapkan.
+- Halaman Ujian: grup status dan item ujian pada ringkasan kelas memakai daftar datar dengan garis pemisah tipis; latar baris ujian diperkuat menjadi abu-ungu muda agar jelas terpisah dari halaman.
+- Nama ujian pada daftar diperbesar menjadi 13px dan diberi inden 12px; label status/metadatanya diperkecil.
+- Tiap mapel pada detail ujian kelas dapat dilipat melalui baris nama mapel; daftar terbuka secara default.

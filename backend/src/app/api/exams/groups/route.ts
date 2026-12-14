@@ -62,6 +62,7 @@ export async function GET(req: NextRequest) {
         passingScore: true,
         revision: true,
         createdAt: true,
+        updatedAt: true,
         classroom: {
           select: {
             id: true,

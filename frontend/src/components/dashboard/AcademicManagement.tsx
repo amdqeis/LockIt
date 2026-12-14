@@ -28,6 +28,13 @@ type Classroom = {
   isArchived: boolean;
   gradeLevel?: { id: string; name: string };
   _count?: { exams: number };
+  upcomingExam?: {
+    id: string;
+    title: string;
+    category: string | null;
+    subjectName: string | null;
+    scheduledStartAt: string;
+  } | null;
 };
 
 type Subject = {
@@ -38,6 +45,18 @@ type Subject = {
   isArchived: boolean;
   gradeLevel?: { id: string; name: string } | null;
   _count?: { banks: number; exams: number };
+};
+
+type QuestionBank = {
+  id: string;
+  title: string;
+  subjectId: string | null;
+  _count: { questions: number };
+};
+
+type QuestionBankPage = {
+  items: QuestionBank[];
+  nextCursor: string | null;
 };
 
 type Props = {
@@ -60,6 +79,14 @@ function subjectNameDistance(left: string, right: string) {
   return previous[right.length];
 }
 
+function formatUpcomingExamDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const day = date.toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short" });
+  const time = date.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+  return `${day} · ${time}`;
+}
+
 export function AcademicManagement({ teacherRole }: Props = {}) {
   void teacherRole;
   const reduceMotion = useReducedMotion();
@@ -72,6 +99,8 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
 
   const [classrooms, setClassrooms] = useState<Classroom[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [questionBankPage, setQuestionBankPage] = useState<{ gradeLevelId: string; data: QuestionBankPage } | null>(null);
+  const [questionBankError, setQuestionBankError] = useState<{ gradeLevelId: string; message: string } | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -91,6 +120,7 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
   const [subjectError, setSubjectError] = useState("");
   const [subjectBusy, setSubjectBusy] = useState(false);
+  const [loadingMoreBanks, setLoadingMoreBanks] = useState(false);
 
   const loadGradeLevels = useCallback(async () => {
     try {
@@ -158,8 +188,27 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
     return () => { active = false; };
   }, [selectedGradeId, gradeLoadVersion]);
 
+  useEffect(() => {
+    if (!selectedGradeId) return;
+    let active = true;
+    const params = new URLSearchParams({ gradeLevelId: selectedGradeId, limit: "50" });
+    staffApi<QuestionBankPage>(`/api/question-banks?${params}`)
+      .then((data) => {
+        if (active) {
+          setQuestionBankPage({ gradeLevelId: selectedGradeId, data });
+          setQuestionBankError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) setQuestionBankError({ gradeLevelId: selectedGradeId, message: message(err) });
+      });
+    return () => { active = false; };
+  }, [selectedGradeId]);
+
   const selectedGrade = gradeLevels.find(g => g.id === selectedGradeId);
   const selectedClassroom = classrooms.find(c => c.id === selectedClassroomId);
+  const currentBankPage = questionBankPage?.gradeLevelId === selectedGradeId ? questionBankPage.data : null;
+  const currentBankError = questionBankError?.gradeLevelId === selectedGradeId ? questionBankError.message : "";
   const gradeContentLoading = !!selectedGradeId && loadedGradeId !== selectedGradeId;
   const activeSubjects = subjects.filter(subject => !subject.isArchived);
   const normalizedSubjectInput = subjectNameInput.trim().replace(/\s+/g, " ").toLowerCase();
@@ -171,6 +220,24 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
       return normalizedSubjectInput !== normalizedName && subjectNameDistance(normalizedSubjectInput, normalizedName) <= threshold;
     })
     : undefined;
+
+  async function handleLoadMoreBanks() {
+    const cursor = currentBankPage?.nextCursor;
+    if (!selectedGradeId || !cursor || loadingMoreBanks) return;
+    setLoadingMoreBanks(true);
+    const params = new URLSearchParams({ gradeLevelId: selectedGradeId, limit: "50", cursor });
+    try {
+      const nextPage = await staffApi<QuestionBankPage>(`/api/question-banks?${params}`);
+      setQuestionBankPage(current => current?.gradeLevelId === selectedGradeId
+        ? { gradeLevelId: selectedGradeId, data: { items: [...current.data.items, ...nextPage.items], nextCursor: nextPage.nextCursor } }
+        : current);
+      setQuestionBankError(null);
+    } catch (err) {
+      setQuestionBankError({ gradeLevelId: selectedGradeId, message: message(err) });
+    } finally {
+      setLoadingMoreBanks(false);
+    }
+  }
 
   // Grade CRUD
   async function handleSaveGrade(e: React.FormEvent) {
@@ -350,7 +417,8 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
       ) : (
         <div className="class-detail-heading">
           <div className="class-detail-info">
-            <h3>Tingkat {selectedGrade?.name}</h3>
+            <h3>{selectedClassroom?.name || `Tingkat ${selectedGrade?.name}`}</h3>
+            {selectedClassroom && <p>Tingkat {selectedGrade?.name} · {selectedClassroom._count?.exams ?? 0} ujian terkait</p>}
           </div>
           <MotionButton
             type="button"
@@ -410,9 +478,18 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
                     whileTap={reduceMotion ? undefined : { scale: 0.99 }}
                   >
                     <span className="classroom-drilldown-name">{classroom.name}</span>
-                    <span className="classroom-drilldown-subjects">
-                      <strong>{activeSubjects.length}</strong>
-                      <span>mata pelajaran<small>di tingkat ini</small></span>
+                    <span className="classroom-drilldown-next-exam">
+                      {classroom.upcomingExam ? (
+                        <>
+                          <small>{classroom.upcomingExam.category || "Ujian"} terdekat</small>
+                          <strong title={classroom.upcomingExam.title}>{classroom.upcomingExam.title}</strong>
+                          <time dateTime={classroom.upcomingExam.scheduledStartAt}>
+                            {formatUpcomingExamDate(classroom.upcomingExam.scheduledStartAt)}
+                          </time>
+                        </>
+                      ) : (
+                        <span>Belum ada jadwal terdekat</span>
+                      )}
                     </span>
                   </motion.button>
                   {!classroom.isArchived && (
@@ -426,6 +503,32 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
                       <Icon name="plus" size={16} />
                     </MotionButton>
                   )}
+                  <nav className="classroom-drilldown-shortcuts" aria-label={`Shortcut ${classroom.name}`}>
+                    <Link
+                      href={`/dashboard/bank-soal?gradeLevelId=${encodeURIComponent(selectedGrade.id)}`}
+                      className="classroom-drilldown-shortcut"
+                      aria-label="Bank Soal"
+                      data-tooltip="Bank Soal"
+                    >
+                      <Icon name="folder" size={16} />
+                    </Link>
+                    <Link
+                      href={`/dashboard/ujian?gradeLevelId=${encodeURIComponent(selectedGrade.id)}&classroomId=${encodeURIComponent(classroom.id)}`}
+                      className="classroom-drilldown-shortcut"
+                      aria-label="Ujian"
+                      data-tooltip="Ujian"
+                    >
+                      <Icon name="exam" size={16} />
+                    </Link>
+                    <Link
+                      href={`/dashboard/hasil?gradeLevelId=${encodeURIComponent(selectedGrade.id)}&classroomId=${encodeURIComponent(classroom.id)}`}
+                      className="classroom-drilldown-shortcut"
+                      aria-label="Hasil"
+                      data-tooltip="Hasil"
+                    >
+                      <Icon name="results" size={16} />
+                    </Link>
+                  </nav>
                 </div>
               );
             })}
@@ -468,7 +571,109 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
             </div>
           </div>
 
-          {/* Side-by-side Cards: Kelas & Mata Pelajaran */}
+          {selectedClassroom ? (
+            <div className="academic-classroom-overview-grid">
+              <section className="academic-panel-card" aria-label="Bank soal berdasarkan mata pelajaran">
+                <div className="academic-panel-header">
+                  <div>
+                    <h3>Mata Pelajaran &amp; Bank Soal</h3>
+                    <p>Mapel mengikuti Tingkat {selectedGrade.name}. Buka folder untuk melihat bank soal yang tersedia.</p>
+                  </div>
+                  {!selectedClassroom.isArchived && (
+                    <MotionButton className="staff-primary" onClick={handleOpenCreateSubject}>
+                      <Icon name="plus" size={14} /> Tambah Mata Pelajaran
+                    </MotionButton>
+                  )}
+                </div>
+
+                <div className="academic-panel-body">
+                  {gradeContentLoading ? (
+                    <p className="staff-muted">Memuat mata pelajaran…</p>
+                  ) : subjects.length ? (
+                    <div className="academic-subject-folders">
+                      {subjects.map((sub, index) => {
+                        const banks = currentBankPage?.items.filter(bank => bank.subjectId === sub.id) || [];
+                        return (
+                          <details key={sub.id} className={`academic-subject-folder ${sub.isArchived ? "is-archived" : ""}`} open={index === 0}>
+                            <summary>
+                              <Icon name="folder" size={18} />
+                              <span className="academic-subject-folder-title">
+                                <strong>{sub.name}</strong>
+                                <small>{sub._count?.banks ?? 0} bank soal · {sub._count?.exams ?? 0} ujian</small>
+                              </span>
+                              {sub.isArchived && <span className="status-badge archived">Arsip</span>}
+                              <Icon name="arrow" size={14} />
+                            </summary>
+                            <div className="academic-subject-folder-content">
+                              {currentBankError ? (
+                                <p className="staff-error" role="alert">{currentBankError}</p>
+                              ) : !currentBankPage ? (
+                                <p className="staff-muted">Memuat bank soal…</p>
+                              ) : banks.length ? (
+                                <div className="academic-bank-list">
+                                  {banks.map(bank => (
+                                    <Link key={bank.id} href={`/dashboard/preview/bank/${bank.id}`} className="academic-bank-row">
+                                      <span><Icon name="file" size={15} />{bank.title}</span>
+                                      <small>{bank._count.questions} soal</small>
+                                    </Link>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="academic-empty-inline">Belum ada bank soal untuk mata pelajaran ini.</p>
+                              )}
+                              <div className="academic-subject-folder-actions">
+                                <Link href={`/dashboard/bank-soal?gradeLevelId=${encodeURIComponent(selectedGradeId)}&subjectId=${encodeURIComponent(sub.id)}`} className="action-link highlight">
+                                  Buka semua bank
+                                </Link>
+                                <MotionButton type="button" className="action-link" onClick={() => handleOpenEditSubject(sub)}>Ubah mapel</MotionButton>
+                              </div>
+                            </div>
+                          </details>
+                        );
+                      })}
+                      {currentBankPage?.nextCursor && (
+                        <MotionButton type="button" className="staff-secondary academic-load-more" disabled={loadingMoreBanks} onClick={() => void handleLoadMoreBanks()}>
+                          {loadingMoreBanks ? "Memuat…" : "Muat bank lainnya"}
+                        </MotionButton>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="academic-empty-state">
+                      <p>Belum ada mata pelajaran pada Tingkat {selectedGrade.name}.</p>
+                      <MotionButton type="button" className="staff-primary-outline" onClick={handleOpenCreateSubject}>Tambah mata pelajaran</MotionButton>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              <section className="academic-panel-card academic-exam-preview-panel" aria-label={`Cuplikan ujian kelas ${selectedClassroom.name}`}>
+                <div className="academic-panel-header">
+                  <div>
+                    <h3>Ujian Kelas {selectedClassroom.name}</h3>
+                    <p>{selectedClassroom._count?.exams ?? 0} ujian terkait · jadwal terdekat</p>
+                  </div>
+                  <Link href={`/dashboard/ujian?gradeLevelId=${encodeURIComponent(selectedGradeId)}&classroomId=${encodeURIComponent(selectedClassroom.id)}`} className="action-link highlight">
+                    Lihat ujian
+                  </Link>
+                </div>
+                {selectedClassroom.upcomingExam ? (
+                  <div className="academic-exam-preview">
+                    <span className="academic-exam-preview-category">{selectedClassroom.upcomingExam.category || "Ujian"} terdekat</span>
+                    <strong>{selectedClassroom.upcomingExam.title}</strong>
+                    {selectedClassroom.upcomingExam.subjectName && <span>{selectedClassroom.upcomingExam.subjectName}</span>}
+                    <time dateTime={selectedClassroom.upcomingExam.scheduledStartAt}>
+                      <Icon name="clock" size={15} /> {formatUpcomingExamDate(selectedClassroom.upcomingExam.scheduledStartAt)}
+                    </time>
+                  </div>
+                ) : (
+                  <div className="academic-empty-state academic-exam-empty">
+                    <Icon name="exam" size={22} />
+                    <p>Belum ada jadwal ujian atau kuis mendatang untuk kelas ini.</p>
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : (
           <div className="academic-cards-grid">
             {/* Kolom Kiri: Kelas */}
             <section className="academic-panel-card" aria-label="Daftar Kelas">
@@ -604,6 +809,7 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
               </div>
             </section>
           </div>
+          )}
         </motion.div>
       ) : null}
 

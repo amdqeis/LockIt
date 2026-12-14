@@ -2,10 +2,11 @@ import { NextRequest } from "next/server";
 import { authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { autoGradeStudent } from "@/services/grading";
-import { calculateQuestionScore } from "@/services/score-calculation";
+import { calculateQuestionScore, parseOptionsList } from "@/services/score-calculation";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
 import { parseStudentAssignment, applyAssignmentToQuestions } from "@/lib/student-assignment";
+import { toChoiceLabels } from "@/lib/student-answer";
 import { z } from "zod";
 
 export async function GET(
@@ -47,6 +48,9 @@ export async function GET(
     const detailedAnswers = assignedQuestions.map((q, idx) => {
       const ans = answerMap.get(q.id);
       const qScore = calculateQuestionScore(q, ans);
+      const isShortAnswer = q.type === "short_answer";
+      const options = parseOptionsList(q.options);
+      const selected = ans?.selectedOption ?? null;
       return {
         questionId: q.id,
         orderIndex: idx + 1,
@@ -56,12 +60,12 @@ export async function GET(
         imageAlt: q.imageAlt,
         type: q.type,
         options: q.options,
-        correctAnswer: q.correctAnswer,
+        correctAnswer: isShortAnswer ? q.correctAnswer : toChoiceLabels(options, q.correctAnswer, "id"),
         points: q.points,
         earnedPoints: qScore.earnedPoints,
         isPartiallyCorrect: qScore.isPartiallyCorrect,
-        selectedOption: ans?.selectedOption ?? null,
-        isCorrect: q.type === "short_answer" ? (ans?.isCorrect ?? null) : qScore.isFullCorrect,
+        selectedOption: isShortAnswer || selected === null ? selected : toChoiceLabels(options, selected, "label"),
+        isCorrect: isShortAnswer ? (ans?.isCorrect ?? null) : qScore.isFullCorrect,
         answeredAt: ans?.answeredAt ?? null,
       };
     });

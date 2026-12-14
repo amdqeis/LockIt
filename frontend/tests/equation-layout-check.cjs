@@ -5,7 +5,7 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
 
 (async () => {
   const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
-  const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, reducedMotion: 'reduce' });
+  const context = await browser.newContext({ viewport: { width: 320, height: 850 }, reducedMotion: 'reduce' });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
@@ -45,61 +45,33 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     await page.getByRole('button', { name: 'Buat Soal', exact: true }).click();
     await page.locator('#bank-creator-title').waitFor();
 
-    // 1. Sisipkan persamaan inline ke editor teks
-    await page.getByRole('button', { name: 'Sisipkan persamaan inline' }).first().click();
-    const mathBox = page.locator('.equation-math-box').first();
-    await mathBox.waitFor();
+    const toolbar = page.getByRole('toolbar', { name: 'Toolbar editor pertanyaan' });
+    await toolbar.getByRole('button', { name: 'Tampilkan simbol rumus' }).click();
+    const ribbon = page.getByRole('region', { name: 'Simbol rumus' });
+    await ribbon.getByRole('button', { name: 'Fungsi', exact: true }).click();
+    await ribbon.getByRole('button', { name: 'Logaritma natural', exact: true }).waitFor();
+    await ribbon.getByRole('button', { name: 'Kurung dan matriks', exact: true }).click();
+    const matrix = ribbon.getByRole('button', { name: 'Matriks 2 × 2' });
+    assert.equal(await matrix.locator('.katex-error').count(), 0);
+    await ribbon.getByRole('button', { name: 'Simbol', exact: true }).click();
+    assert.ok(await ribbon.locator('.bank-formula-symbols button').count() >= 25);
+    assert.equal(await page.locator('.equation-math-box').count(), 0);
 
-    // Verifikasi DI DALAM BOX TEKS HANYA ada math-field
-    const captionCount = await mathBox.locator('.equation-caption').count();
-    assert.equal(captionCount, 0, 'Tidak boleh ada caption "Persamaan" di dalam box teks');
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({ width, height: 850 });
+      assert.ok(await ribbon.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `Ribbon overflow at ${width}px`);
+      assert.ok(await ribbon.evaluate(el => el.clientHeight <= 80), `Ribbon too tall at ${width}px`);
+    }
 
-    const insideRibbonCount = await mathBox.locator('.mathway-ribbon').count();
-    assert.equal(insideRibbonCount, 0, 'Pilihan dasar/operator tidak boleh ada di bawah box dalam teks');
-
-    const insideSvgCount = await mathBox.locator('svg').count();
-    assert.equal(insideSvgCount, 0, 'Ikon keyboard atau garis tiga tidak boleh ada di dalam box teks');
-
-    // 2. Verifikasi tombol di toolbar header: Eq, Keyboard, Garis Tiga sejajar
-    const toolbar = page.locator('.bank-editor-toolbar').first();
-    const eqBtn = toolbar.getByRole('button', { name: 'Persamaan Matematika' });
-    const keyboardBtn = toolbar.getByRole('button', { name: 'Papan Ketik Matematika' });
-    const menuBtn = toolbar.getByRole('button', { name: 'Menu Rumus' });
-
-    assert.ok(await eqBtn.isVisible(), 'Tombol Eq harus ada di toolbar header');
-    assert.ok(await keyboardBtn.isVisible(), 'Tombol Keyboard harus ada di toolbar header');
-    assert.ok(await menuBtn.isVisible(), 'Tombol Garis Tiga harus ada di toolbar header');
-
-    // Periksa bahwa ketiga tombol sejajar (posisi Y mendekati sama di toolbar)
-    const eqBox = await eqBtn.boundingBox();
-    const kbBox = await keyboardBtn.boundingBox();
-    const menuBox = await menuBtn.boundingBox();
-    assert.ok(Math.abs(eqBox.y - kbBox.y) < 6, 'Tombol Keyboard harus sejajar secara vertikal dengan tombol Eq');
-    assert.ok(Math.abs(kbBox.y - menuBox.y) < 6, 'Tombol Garis Tiga harus sejajar secara vertikal dengan tombol Keyboard');
-
-    // 3. Verifikasi klik Eq membuka ribbon di header
-    await eqBtn.click();
-    const headerRibbon = page.locator('.bank-editor-shell .mathway-ribbon').first();
-    await headerRibbon.waitFor();
-    assert.ok(await headerRibbon.isVisible(), 'Ribbon harus muncul di header saat Eq diklik');
-
-    // Cek tab Dasar, Operator, dll. berada di header ribbon
-    const dasarTab = headerRibbon.getByRole('tab', { name: 'Dasar' });
-    const operatorTab = headerRibbon.getByRole('tab', { name: 'Operator' });
-    assert.ok(await dasarTab.isVisible(), 'Tab Dasar harus ada di ribbon header');
-    assert.ok(await operatorTab.isVisible(), 'Tab Operator harus ada di ribbon header');
-
-    // 4. Verifikasi klik tombol Garis Tiga membuka tab LaTeX di header ribbon
-    await menuBtn.click();
-    const latexInput = headerRibbon.locator('input[placeholder*="LaTeX"]');
-    await latexInput.waitFor();
-    assert.ok(await latexInput.isVisible(), 'Input LaTeX harus muncul saat tombol Garis Tiga diklik');
-
-    // 5. Screenshot untuk inspeksi visual
-    await page.screenshot({ path: '/tmp/equation-layout-check.png', fullPage: true });
-
+    await ribbon.getByRole('button', { name: 'Rumus pada baris terpisah' }).click();
+    const formula = page.locator('.equation-math-box.is-block math-field');
+    await formula.waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches('.equation-math-box.is-block math-field'));
+    await ribbon.getByRole('button', { name: 'Tak hingga', exact: true }).click();
+    assert.equal(await formula.evaluate(el => el.value), '\\infty');
     assert.deepEqual(errors, []);
-    console.log('PASS: equation pure box inside text and toolbar Eq/Keyboard/Garis-Tiga layout verified');
+    console.log('PASS: compact symbol groups, block insertion, and ribbon dimensions from 320px to 1440px');
+
   } finally {
     await context.close();
     await browser.close();

@@ -14,6 +14,9 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
 
   let draftBody = null;
   let imported = false;
+  let finishUpload;
+  const mediaUrl = '/api/question-banks/media/choice-image';
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lLcAAAAASUVORK5CYII=', 'base64');
   const bank = {
     id: 'bank-1',
     title: 'Aljabar',
@@ -26,7 +29,7 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     drafts: [],
   };
 
-  await page.route('**/api/**', route => {
+  await page.route('**/api/**', async route => {
     const req = route.request();
     const url = new URL(req.url());
     let data = [];
@@ -45,20 +48,36 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
       data = { items: [bank], nextCursor: null };
     } else if (url.pathname === '/api/question-banks/bank-1') {
       data = bank;
+    } else if (url.pathname === '/api/question-banks/media' && req.method() === 'POST') {
+      await new Promise(resolve => { finishUpload = resolve; });
+      data = { url: mediaUrl };
+    } else if (url.pathname === mediaUrl) {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: image });
     } else if (url.pathname.includes('/drafts') && req.method() === 'POST') {
       draftBody = req.postDataJSON();
       data = { id: 'draft-1', revision: 1 };
     } else if (url.pathname === '/api/question-banks/bank-1/xml') {
       return route.fulfill({ status: 200, contentType: 'application/xml', body: '<?xml version="1.0"?><eduquas-bank version="1"/>' });
-    } else if (url.pathname === '/api/question-banks/xml/preview') {
-      data = { title: 'Aljabar', questionCount: 1, mediaCount: 0, externalMediaCount: 0, warnings: [] };
-    } else if (url.pathname === '/api/question-banks/xml/import') {
+    } else if (url.pathname === '/api/question-banks/bank-1/xml/preview') {
+      data = {
+        title: 'Arsip Aljabar', questionCount: 1, mediaCount: 0, externalMediaCount: 0, warnings: [],
+        totalQuestionCount: bank._count.questions,
+        bank: { id: bank.id, title: bank.title, revision: bank.revision, subjectId: 'subject-1', gradeLevelId: 'grade-1', subject: 'Matematika', grade: 'X' },
+      };
+    } else if (url.pathname === '/api/question-banks/bank-1/xml/import') {
       imported = true;
       bank._count.questions = 1;
-      data = { bankId: 'bank-1', draftId: null, draftOwnedByCaller: false, alreadyImported: false, questionCount: 1, warnings: [] };
+      data = { alreadyImported: false, questionCount: 1, warnings: [] };
     }
     return route.fulfill({ json: { success: true, data } });
   });
+
+  async function insertEquation(text) {
+    await page.getByRole('toolbar', { name: 'Toolbar editor pertanyaan' })
+      .getByRole('button', { name: 'Equation', exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.matches('.equation-prose math-field'));
+    await page.keyboard.type(text);
+  }
 
   try {
     await page.goto(`${origin}/dashboard/bank-soal`);
@@ -81,9 +100,7 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     // Cek input isi soal 1 dan tombol compact matematika
     const promptNew = page.getByRole('textbox', { name: 'Isi soal 1' });
     await promptNew.fill('Sederhanakan persamaan ');
-    await page.getByRole('button', { name: 'Sisipkan persamaan inline' }).first().click();
-    await page.locator('math-field').first().click();
-    await page.keyboard.type('\\sin x');
+    await insertEquation('x+1');
 
     // Batalkan dan kembali ke daftar bank
     await page.getByRole('button', { name: '← Kembali ke daftar bank soal' }).click();
@@ -104,13 +121,38 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     // Tahap 1: Buat Soal
     const prompt = page.getByRole('textbox', { name: 'Isi soal 1' });
     await prompt.fill('Hitung nilai ');
-    await page.getByRole('button', { name: 'Sisipkan persamaan inline' }).first().click();
-    await page.locator('math-field').first().click();
-    await page.keyboard.type('x');
+    await insertEquation('x');
+
+    // Rumus dan gambar masuk ke opsi yang sama, tanpa menimpa ketikan selama unggahan.
+    const answer = page.locator('.bank-option-row').filter({ has: page.getByRole('textbox', { name: 'Pilihan jawaban A', exact: true }) });
+    const answerText = answer.getByRole('textbox', { name: 'Pilihan jawaban A', exact: true });
+    await answerText.fill('Hasilnya ');
+    await answerText.press('End');
+    await answer.getByRole('button', { name: 'Equation', exact: true }).click();
+    const answerFormula = answerText.locator('math-field');
+    await answerFormula.waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches('.bank-answer-editor math-field'));
+    await page.keyboard.type('x^2');
+
+    await answer.locator('input[type="file"]').setInputFiles({ name: 'grafik.png', mimeType: 'image/png', buffer: image });
+    await page.getByRole('status').filter({ hasText: 'Gambar sedang diunggah' }).waitFor();
+    assert.ok(await page.getByRole('button', { name: 'Lanjutkan ke Pratinjau Siswa →' }).isDisabled());
+    await page.getByRole('textbox', { name: 'Pilihan jawaban B', exact: true }).fill('Tetap tersimpan');
+    await page.getByRole('radio', { name: 'Pilih opsi A sebagai kunci' }).check();
+    assert.equal(typeof finishUpload, 'function');
+    finishUpload();
+    await answer.getByRole('img', { name: 'Gambar pilihan jawaban a' }).waitFor();
+    await answer.getByRole('textbox', { name: 'Teks alternatif gambar pilihan jawaban a' }).fill('Grafik pilihan A');
+
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await answer.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `Option overflow at ${width}px`);
+    }
 
     // Pindah ke Tahap 2: Pratinjau Siswa
     await page.getByRole('button', { name: 'Lanjutkan ke Pratinjau Siswa →' }).click();
     await page.getByRole('heading', { name: 'Pratinjau Lembar Soal Siswa' }).waitFor();
+    await page.getByRole('img', { name: 'Grafik pilihan A' }).waitFor();
 
     // Pindah ke Tahap 3: Konfirmasi Unggah
     await page.getByRole('button', { name: 'Lanjutkan ke Konfirmasi Unggah →' }).click();
@@ -120,6 +162,13 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     await page.getByRole('button', { name: 'Simpan Draf' }).click();
     await page.waitForFunction(() => !!localStorage.getItem('eduquas:bank-draft:teacher-1:bank-1'));
     assert.ok(draftBody && JSON.stringify(draftBody.questions[0].content).includes('equation'));
+    const [answerA, answerB] = draftBody.questions[0].options;
+    assert.equal(draftBody.questions[0].correctAnswer, 'A');
+    assert.equal(answerA.imageUrl, mediaUrl);
+    assert.equal(answerA.imageAlt, 'Grafik pilihan A');
+    assert.equal(answerA.text, 'Hasilnya $x^2$');
+    assert.equal(answerA.content.content[0].content[1].type, 'equation');
+    assert.equal(answerB.text, 'Tetap tersimpan');
 
     // Kembali ke daftar bank soal
     await page.getByRole('button', { name: '← Kembali ke daftar bank soal' }).click();
@@ -132,15 +181,15 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     await file.saveAs(target);
 
     await page.locator('input[type=file][accept^=".xml"]').first().setInputFiles(target);
-    await page.getByRole('dialog', { name: 'Preview impor XML' }).waitFor();
-    await page.getByRole('dialog', { name: 'Preview impor XML' }).getByLabel('Mata pelajaran tujuan').selectOption('subject-1');
-    await page.getByRole('button', { name: 'Impor ke bank' }).click();
-    await page.getByText('1 soal berhasil diimpor dan disimpan ke bank.').waitFor();
+    const preview = page.getByRole('dialog', { name: 'Preview impor XML' });
+    await preview.getByText(/Tujuan: Tingkat X · Matematika · Aljabar/).waitFor();
+    await preview.getByRole('button', { name: 'Tambahkan 1 soal' }).click();
+    await page.getByText('1 soal berhasil ditambahkan ke Aljabar.').waitFor();
     await page.getByRole('link', { name: 'Lihat bank' }).waitFor();
     assert.equal(imported, true);
     assert.deepEqual(errors, []);
 
-    console.log('PASS: header Buat Soal CTA, in-place 3-step bank question editor, mathway compact CTA, saved preview, and XML controls');
+    console.log('PASS: header Buat Soal CTA, in-place 3-step bank question editor, formula insertion, saved preview, and XML controls');
   } finally {
     await context.close();
     await browser.close();

@@ -1,7 +1,7 @@
 import { staffApi, staffDownloadWithMetadata } from "@/lib/staff-api";
-import type { Bank, Subject } from "./types";
+import type { Bank } from "./types";
 
-export type Backup = { title: string; questionCount: number; mediaCount: number; externalMediaCount: number; warnings: string[] };
+export type Backup = { title: string; questionCount: number; mediaCount: number; externalMediaCount: number; warnings: string[]; bank: { id: string; title: string; revision: number; subjectId: string; gradeLevelId: string; subject: string; grade: string }; totalQuestionCount: number };
 export async function exportBankXml(bank: Bank) {
   const { blob, headers } = await staffDownloadWithMetadata(`/api/question-banks/${encodeURIComponent(bank.id)}/xml`);
   const url = URL.createObjectURL(blob);
@@ -17,12 +17,12 @@ export async function exportBankXml(bank: Bank) {
   return Number(headers.get("X-Eduquas-External-Media") || 0) > 0;
 }
 
-export async function readBankXml(file: File): Promise<Backup> {
+export async function readBankXml(file: File, bankId: string): Promise<Backup> {
   if (!file.size || file.size > 20 * 1024 * 1024) throw new Error("Pilih XML berukuran 1 byte hingga 20 MB.");
   const body = new FormData(); body.append("file", file);
-  return staffApi<Backup>("/api/question-banks/xml/preview", { method: "POST", body });
+  return staffApi<Backup>(`/api/question-banks/${encodeURIComponent(bankId)}/xml/preview`, { method: "POST", body });
 }
-export async function importBankXml(file: File, subject: Subject) {
-  const body = new FormData(); body.append("file", file); body.append("subjectId", subject.id);
-  return staffApi<{ bankId: string; draftId: string | null; draftOwnedByCaller: boolean; alreadyImported: boolean; questionCount: number; warnings: string[] }>("/api/question-banks/xml/import", { method: "POST", body });
+export async function importBankXml(file: File, bankId: string, revision: number) {
+  const body = new FormData(); body.append("file", file); body.append("revision", String(revision));
+  return staffApi<{ alreadyImported: boolean; questionCount: number; warnings?: string[] }>(`/api/question-banks/${encodeURIComponent(bankId)}/xml/import`, { method: "POST", body });
 }

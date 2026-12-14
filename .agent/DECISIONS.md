@@ -266,3 +266,68 @@
 - Keputusan: Gunakan `node:22-alpine3.22` pada backend agar `postgresql16-client` tetap tersedia.
 - Alasan: Build production gagal setelah tag bergulir `node:22-alpine` pindah ke Alpine 3.23, yang tidak lagi menyediakan paket versi 16. Versi client 16 dipertahankan untuk alur backup dan restore.
 - Ditolak: Mengganti ke client PostgreSQL 17/18 tanpa memastikan kompatibilitas dump dan restore dengan database production.
+
+### 2026-12-15 — Shortcut dari kartu kelas
+- Keputusan: Tautan Bank Soal membawa filter tingkat; Ujian dan Hasil membawa filter tingkat serta kelas.
+- Alasan: Bank soal melekat pada mata pelajaran tingkat, sementara ujian dan hasil mendukung penyaringan per kelas.
+- Ditolak: Meneruskan `classroomId` ke Bank Soal karena bank dipakai bersama kelas pada tingkat yang sama.
+
+### 2026-12-15 — Identitas pilihan saat penilaian
+- Pencocokan kunci bank dan jawaban tersimpan memakai pilihan pada salinan soal ujian. Kunci bank mengutamakan ID, sedangkan jawaban tersimpan mengutamakan label.
+- Penyimpanan jawaban memakai label. Pilihan dengan ID dan label berbeda dapat dinilai dari data yang sudah tersimpan.
+- Migrasi format jawaban dipertimbangkan dan ditolak karena data yang diperlukan sudah tersedia pada salinan soal dan jawaban.
+
+### 2026-12-15 — Hierarki mengikuti query URL
+- Keputusan: Baca tingkat dan kelas terpilih langsung dari `useSearchParams`.
+- Alasan: Navigasi client-side ke Ujian perlu membuka kelas yang dituju dari shortcut tanpa bergantung pada state awal komponen.
+- Ditolak: Menyalin query ke state lokal lewat effect karena menimbulkan render tambahan dan dapat tertinggal saat URL berubah.
+
+### 2026-12-15 — Perbarui pilihan hierarki saat klik
+- Keputusan: Gunakan state lokal untuk merespons klik tingkat/kelas segera; inisialisasi state dari query URL dan pulihkan dari URL saat browser kembali.
+- Alasan: Perubahan URL lewat History API saja tidak memicu pembaruan tampilan hierarki secara langsung.
+- Ditolak: Menjadikan `useSearchParams` satu-satunya state karena kartu tidak selalu rerender setelah klik.
+
+### 2026-12-15 — Jadwal terdekat pada kartu kelas
+- Keputusan: Tampilkan ujian berstatus draft dengan jadwal masa depan paling awal untuk setiap kelas.
+- Alasan: Jadwal draft mendatang adalah ujian berikut yang perlu disiapkan; ujian aktif bukan jadwal mendatang.
+- Ditolak: Menghitung semua ujian atau menampilkan jadwal yang sudah lewat sebagai ujian terdekat.
+
+### 2026-12-15 — Ringkasan detail kelas
+- Keputusan: Ganti panel daftar kelas pada detail kelas dengan folder mapel dan daftar bank soal, lalu tampilkan jadwal ujian terdekat di panel samping.
+- Alasan: Pada halaman detail, daftar kelas yang hanya mengulang kelas terpilih kurang berguna; bank mengikuti mapel tingkat dan jadwal ujian mengikuti kelas.
+- Ditolak: Mengubah kepemilikan mapel menjadi per kelas sebagai bagian dari perubahan tata letak.
+
+### 2026-12-15 — Kelompok status ujian per mapel
+- Keputusan: Urutkan bagian Berlangsung, Persiapan, lalu Selesai; tampilkan ujian selesai terbaru dan lipat sisanya bersama arsip.
+- Alasan: Ujian aktif dan draf tetap mudah ditemukan tanpa memenuhi halaman dengan riwayat lama.
+- Ditolak: Menyembunyikan semua ujian selesai atau menaruh status selesai di atas ujian yang masih berjalan.
+
+### 2026-12-15 — Editor rumus pada pertanyaan
+- Keputusan: Pengguna merakit rumus di panel Sisipkan Rumus dan memasukkannya sebagai node rumus yang sudah didukung editor.
+- Alasan: Kotak isian terlihat sebelum rumus masuk ke soal, dan rumus lama tetap bisa dibuka sebagai konten yang dapat diedit.
+- Ditolak: Menambah tombol ikon langsung untuk setiap struktur rumus karena pilihan sulit dibedakan pada toolbar.
+
+### 2026-12-15 — Gambar dan rumus pada pilihan jawaban
+- Keputusan: Gunakan editor ringkas dengan galeri rumus yang sama dan media bank soal yang sudah ada.
+- Alasan: Pilihan dapat memuat teks, gambar, dan rumus bersama dengan format yang sudah dibaca pratinjau dan ujian.
+- Ditolak: Menyunting opsi dengan input teks biasa yang menulis ulang seluruh dokumen rumus.
+
+### 2026-12-15 — Impor XML langsung ke bank terpilih
+- Keputusan: Tombol impor berada di baris bank; soal XML ditambahkan ke bank tersebut setelah dialog menampilkan tingkat, mapel, dan judul bank. Hash unik per bank mencegah file yang sama ditambahkan berulang.
+- Alasan: Tujuan harus jelas dan pengulangan unggah tidak boleh menggandakan soal.
+- Ditolak: Memilih mapel umum saat impor lalu membuat bank baru dari XML.
+
+### 2026-12-15 — Bilah simbol rumus
+- Keputusan: Kembalikan pengeditan rumus langsung di posisi kursor dan tampilkan struktur serta operator sebagai tombol simbol kecil.
+- Alasan: Rumus dapat diketik dan diubah sambil melihat teks sekitarnya, dengan ruang yang cukup di editor pilihan jawaban.
+- Ditolak: Mempertahankan panel terpisah dengan kartu berlabel besar dan tombol konfirmasi sisip.
+
+### 2026-12-15 — Pulihkan riwayat migrasi production
+- Keputusan: Simpan kembali SQL historis penilaian dan revisi jawaban sesuai checksum production, lalu cocokkan model Prisma serta snapshot bootstrap.
+- Alasan: Production sudah menerapkan kedua migrasi. Pemeriksaan riwayat harus mengenali keduanya agar migrasi impor XML dapat berjalan.
+- Ditolak: Mengubah catatan migrasi pada database production atau melonggarkan pemeriksaan checksum.
+
+### 2026-12-15 — Daftar ujian tanpa kotak bertingkat
+- Keputusan: Gunakan pemisah horizontal tipis untuk grup status dan tiap baris ujian pada ringkasan hierarki.
+- Alasan: Daftar tetap mudah dipindai tanpa memenuhi ruang dengan panel berbingkai.
+- Ditolak: Mempertahankan kartu berbingkai untuk grup dan item ujian.

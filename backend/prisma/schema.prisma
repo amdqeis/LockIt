@@ -201,6 +201,7 @@ model QuestionBank {
   updatedAt   DateTime           @updatedAt @map("updated_at") @db.Timestamptz
   questions   BankQuestion[]
   drafts      QuestionBankDraft[]
+  xmlImports  QuestionBankXmlImport[]
   @@index([subject, status])
   @@map("question_banks")
 }
@@ -252,6 +253,16 @@ model QuestionBankMedia {
   @@map("question_bank_media")
 }
 
+model QuestionBankXmlImport {
+  id         String       @id @default(uuid())
+  bankId     String       @map("bank_id")
+  contentHash String      @map("content_hash")
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  bank       QuestionBank @relation(fields: [bankId], references: [id], onDelete: Cascade)
+  @@unique([bankId, contentHash])
+  @@map("question_bank_xml_imports")
+}
+
 // ─── PESERTA ───────────────────────────────────────
 
 enum StudentStatus {
@@ -300,6 +311,7 @@ model Student {
   admissionHistory AdmissionHistory[]
   warnings         Warning[]
   browserLinks     BrowserStudent[]
+  gradingJob       GradingJob?
 
   @@unique([examId, nisn])
   @@index([sessionTokenHash])
@@ -309,11 +321,39 @@ model Student {
 
 // ─── JAWABAN ───────────────────────────────────────
 
+enum GradingStatus {
+  queued
+  processing
+  completed
+  failed
+}
+
+model GradingJob {
+  studentId          String        @id @map("student_id")
+  student            Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  status             GradingStatus @default(queued)
+  attempts           Int           @default(0)
+  availableAt        DateTime      @default(now()) @map("available_at") @db.Timestamptz
+  claimToken         String?       @map("claim_token")
+  lastError          String?       @map("last_error")
+  completedAt        DateTime?     @map("completed_at") @db.Timestamptz
+  finalScore         Float?        @map("final_score")
+  totalPoints        Float?        @map("total_points")
+  earnedPoints       Float?        @map("earned_points")
+  correctCount       Int?          @map("correct_count")
+  pendingManualCount Int?          @map("pending_manual_count")
+  totalQuestions     Int?          @map("total_questions")
+
+  @@index([status, availableAt])
+  @@map("grading_jobs")
+}
+
 model Answer {
   id             String    @id @default(uuid())
   studentId      String    @map("student_id")
   questionId     String    @map("question_id")
   selectedOption String?   @map("selected_option")
+  editId         String?   @map("edit_id")
   isCorrect      Boolean?  @map("is_correct")
   answeredAt     DateTime? @map("answered_at") @db.Timestamptz
   updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz

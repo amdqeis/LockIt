@@ -618,6 +618,34 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
     setError("");
   }
 
+  function renderGroupedExam(exam: Exam) {
+    const labels = { draft: "Persiapan", active: "Berlangsung", ended: "Selesai", archived: "Diarsipkan" };
+    return (
+      <div key={exam.id} className={`hierarchical-exam-item hierarchical-exam-item-${exam.status}`}>
+        <div className="hierarchical-exam-info">
+          <strong>{exam.title}</strong>
+          <div className="hierarchical-exam-meta">
+            <span className="staff-status">{labels[exam.status]}</span>
+            <span>·</span>
+            <span>Kode: {exam.accessCode}</span>
+            <span>·</span>
+            <span>{exam._count.questions} soal</span>
+            <span>·</span>
+            <span>{exam.durationMinutes} menit</span>
+          </div>
+        </div>
+        <div className="staff-row-actions">
+          <MotionButton onClick={() => void openPreview(exam)}>Preview</MotionButton>
+          {exam.status === "draft" && <MotionButton onClick={() => editExam(exam)}>Edit</MotionButton>}
+          <MotionButton onClick={() => openDuplicateModal(exam)}>Duplikasi</MotionButton>
+          <Link href={`/dashboard/monitoring?exam=${encodeURIComponent(exam.id)}&gradeLevelId=${encodeURIComponent(selectedGradeId)}&classroomId=${encodeURIComponent(selectedClassroomId)}`} className="action-link highlight">
+            Monitoring
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   async function handleConfirmDuplicate(e: React.FormEvent) {
     e.preventDefault();
     if (!duplicateModalExam) return;
@@ -1600,41 +1628,58 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
             <div className="subject-group-list">
               {!selectedClassGroup.subjects.length && <div className="staff-empty"><h3>Belum ada ujian di kelas ini</h3><p>Buat ujian untuk mulai mengatur soal dan jadwal.</p></div>}
               {selectedClassGroup.subjects.map((sub: HierarchicalSubject) => (
-                <div key={sub.subjectId || sub.subjectName} className="subject-group-card">
-                  <div className="subject-group-head">
+                <details key={sub.subjectId || sub.subjectName} className="subject-group-card" open>
+                  <summary className="subject-group-head">
                     <h4>{sub.subjectName}</h4>
                     <span className="subject-group-meta">{sub.exams.length} ujian</span>
-                  </div>
+                  </summary>
+                  {(() => {
+                    const activeExams = sub.exams.filter(exam => exam.status === "active");
+                    const preparationExams = sub.exams.filter(exam => exam.status === "draft");
+                    const completedExams = sub.exams
+                      .filter(exam => exam.status === "ended" || exam.status === "archived")
+                      .sort((left, right) => new Date(right.updatedAt || right.createdAt || 0).getTime() - new Date(left.updatedAt || left.createdAt || 0).getTime());
+                    const endedExams = completedExams.filter(exam => exam.status === "ended");
+                    const archivedExams = completedExams.filter(exam => exam.status === "archived");
+                    const newestCompleted = endedExams[0];
+                    const olderCompleted = completedExams.filter(exam => exam.id !== newestCompleted?.id);
+                    const renderSection = (label: string, status: "active" | "draft" | "ended", exams: Exam[]) => (
+                      <section className={`hierarchical-status-section hierarchical-status-${status}`} aria-label={`${label}: ${sub.subjectName}`}>
+                        <div className="hierarchical-status-head">
+                          <h5>{label}</h5>
+                          <span>{exams.length}</span>
+                        </div>
+                        {exams.length ? (
+                          <div className="hierarchical-exams-list">{exams.map(renderGroupedExam)}</div>
+                        ) : (
+                          <p className="hierarchical-status-empty">Belum ada ujian {status === "active" ? "yang berlangsung" : status === "draft" ? "dalam persiapan" : "yang selesai"}.</p>
+                        )}
+                      </section>
+                    );
 
-                  <div className="hierarchical-exams-list">
-                    {sub.exams.map((exam: Exam) => (
-                      <div key={exam.id} className="hierarchical-exam-item">
-                        <div className="hierarchical-exam-info">
-                          <strong>{exam.title}</strong>
-                          <div className="hierarchical-exam-meta">
-                            <span className="staff-status">
-                              {{ draft: "Persiapan", active: "Berlangsung", ended: "Selesai", archived: "Diarsipkan" }[exam.status]}
-                            </span>
-                            <span>·</span>
-                            <span>Kode: {exam.accessCode}</span>
-                            <span>·</span>
-                            <span>{exam._count.questions} soal</span>
-                            <span>·</span>
-                            <span>{exam.durationMinutes} menit</span>
+                    return (
+                      <div className="hierarchical-status-sections">
+                        {renderSection("Sedang Berlangsung", "active", activeExams)}
+                        {renderSection("Persiapan", "draft", preparationExams)}
+                        <section className="hierarchical-status-section hierarchical-status-ended" aria-label={`Selesai: ${sub.subjectName}`}>
+                          <div className="hierarchical-status-head">
+                            <h5>Selesai</h5>
+                            <span>{endedExams.length} selesai{archivedExams.length ? ` · ${archivedExams.length} arsip` : ""}</span>
                           </div>
-                        </div>
-                        <div className="staff-row-actions">
-                          <MotionButton onClick={() => void openPreview(exam)}>Preview</MotionButton>
-                          {exam.status === "draft" && <MotionButton onClick={() => editExam(exam)}>Edit</MotionButton>}
-                          <MotionButton onClick={() => openDuplicateModal(exam)}>Duplikasi</MotionButton>
-                          <Link href={`/dashboard/monitoring?exam=${encodeURIComponent(exam.id)}&gradeLevelId=${encodeURIComponent(selectedGradeId)}&classroomId=${encodeURIComponent(selectedClassroomId)}`} className="action-link highlight">
-                            Monitoring
-                          </Link>
-                        </div>
+                          {newestCompleted ? <div className="hierarchical-exams-list">{renderGroupedExam(newestCompleted)}</div> : null}
+                          {olderCompleted.length ? (
+                            <details className="hierarchical-completed-older">
+                              <summary>Lihat {olderCompleted.length} ujian selesai/arsip lainnya</summary>
+                              <div className="hierarchical-exams-list">{olderCompleted.map(renderGroupedExam)}</div>
+                            </details>
+                          ) : !newestCompleted ? (
+                            <p className="hierarchical-status-empty">Belum ada ujian yang selesai.</p>
+                          ) : null}
+                        </section>
                       </div>
-                    ))}
-                  </div>
-                </div>
+                    );
+                  })()}
+                </details>
               ))}
             </div>
           </div>

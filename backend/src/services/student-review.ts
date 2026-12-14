@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { AppError } from "@/lib/errors";
-import { calculateScore, calculateQuestionScore } from "./score-calculation";
+import { calculateScore, calculateQuestionScore, parseOptionsList } from "./score-calculation";
 import { parseStudentAssignment, applyAssignmentToQuestions } from "@/lib/student-assignment";
+import { toChoiceLabels } from "@/lib/student-answer";
 
 type ReviewStudent = {
   id: string;
@@ -72,6 +73,10 @@ export async function buildStudentReview(student: ReviewStudent) {
   const formattedQuestions = questions.map((question) => {
     const answer = answersByQuestion.get(question.id);
     const qScore = showScoreToStudent ? calculateQuestionScore(question, answer) : null;
+    const isShortAnswer = question.type === "short_answer";
+    const options = parseOptionsList(question.options);
+    const selected = answer?.selectedOption ?? null;
+    const correct = question.correctAnswer ?? "";
     return {
       id: question.id,
       orderIndex: question.orderIndex,
@@ -82,9 +87,9 @@ export async function buildStudentReview(student: ReviewStudent) {
       imageAlt: question.imageAlt,
       options: question.options,
       points: question.points,
-      studentAnswer: answer?.selectedOption ?? null,
+      studentAnswer: isShortAnswer || selected === null ? selected : toChoiceLabels(options, selected, "label"),
       ...(showScoreToStudent ? {
-        correctAnswer: (question as typeof question & { correctAnswer?: string }).correctAnswer ?? "",
+        correctAnswer: isShortAnswer ? correct : toChoiceLabels(options, correct, "id"),
         earnedPoints: qScore ? qScore.earnedPoints : 0,
         isPartiallyCorrect: qScore ? qScore.isPartiallyCorrect : false,
         isCorrect: question.type === "short_answer" ? (answer?.isCorrect ?? null) : (qScore ? qScore.isFullCorrect : false),

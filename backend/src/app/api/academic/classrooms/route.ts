@@ -21,6 +21,7 @@ export async function GET(req: NextRequest) {
     const where: any = {};
     if (gradeLevelId) where.gradeLevelId = gradeLevelId;
     if (!includeArchived) where.isArchived = false;
+    const now = new Date();
 
     const classrooms = await prisma.classroom.findMany({
       where,
@@ -34,10 +35,28 @@ export async function GET(req: NextRequest) {
             exams: true,
           },
         },
+        exams: {
+          where: {
+            status: "draft",
+            scheduledStartAt: { gte: now },
+          },
+          orderBy: [{ scheduledStartAt: "asc" }, { id: "asc" }],
+          take: 1,
+          select: {
+            id: true,
+            title: true,
+            category: true,
+            subjectName: true,
+            scheduledStartAt: true,
+          },
+        },
       },
     });
 
-    return successResponse(classrooms);
+    return successResponse(classrooms.map(({ exams, ...classroom }) => ({
+      ...classroom,
+      upcomingExam: exams[0] || null,
+    })));
   } catch (err) {
     if (err instanceof AppError) return errorResponse(err.code, err.message, err.statusCode, err.details);
     return errorResponse("INTERNAL_SERVER_ERROR", safeErrorMessage(err, "Gagal mengambil daftar kelas"), 500);

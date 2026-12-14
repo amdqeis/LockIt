@@ -12,7 +12,7 @@ import { queryCache } from "@/lib/data-cache";
 import { BankListSkeleton } from "@/components/skeletons";
 import EquationEditor, { docToText } from "./EquationEditor";
 import { ErrorText, Icon, message } from "./Dashboard";
-import type { Bank, BankQuestion, GradeLevel, Subject } from "./types";
+import type { Bank, BankOption, BankQuestion, GradeLevel, Subject } from "./types";
 import { exportBankXml, importBankXml, readBankXml, type Backup } from "./bankXml";
 import { HierarchyBreadcrumb, HierarchyCard, useHierarchyNavigation } from "./HierarchyNavigation";
 
@@ -41,6 +41,67 @@ function editable(q: BankQuestion): BankQuestion {
 }
 
 const stepNames = ["Buat Soal", "Pratinjau Siswa", "Konfirmasi Unggah"];
+
+function BankAnswerEditor({ option, label, imageBusy, onChange, onImage }: {
+  option: BankOption;
+  label: string;
+  imageBusy: boolean;
+  onChange: (patch: Partial<BankOption>) => void;
+  onImage: (file: File) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className="bank-answer-editor">
+      <EquationEditor
+        compact
+        label={label}
+        value={(option.content as JSONContent) || blankDoc(option.text)}
+        onChange={doc => onChange({ content: doc, text: docToText(doc) })}
+        onImageClick={() => input.current?.click()}
+        imageDisabled={imageBusy}
+      />
+      <input
+        ref={input}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        aria-label={`Unggah gambar untuk ${label.toLowerCase()}`}
+        hidden
+        disabled={imageBusy}
+        onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) onImage(file);
+        }}
+      />
+      {option.imageUrl && (
+        <div className="bank-answer-image">
+          <QuestionContent
+            key={option.imageUrl}
+            imageUrl={option.imageUrl}
+            imageAlt={option.imageAlt || `Gambar ${label.toLowerCase()}`}
+          />
+          <input
+            aria-label={`Teks alternatif gambar ${label.toLowerCase()}`}
+            placeholder="Teks alternatif gambar"
+            maxLength={500}
+            value={option.imageAlt || ""}
+            onChange={event => onChange({ imageAlt: event.target.value })}
+          />
+          <button
+            type="button"
+            className="bank-option-trash"
+            aria-label={`Lepas gambar ${label.toLowerCase()}`}
+            title="Lepas gambar"
+            disabled={imageBusy}
+            onClick={() => onChange({ imageUrl: undefined, imageAlt: undefined })}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function Banks({ teacherId }: { teacherId: string }) {
   const searchParams = useSearchParams();
@@ -104,18 +165,23 @@ export function Banks({ teacherId }: { teacherId: string }) {
   const [activeStep, setActiveStep] = useState(0);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [questions, setQuestions] = useState<BankQuestion[]>([]);
+  const latestQuestions = useRef<BankQuestion[]>([]);
+  const [imageBusy, setImageBusy] = useState(false);
+  const imageUpload = useRef<AbortController | null>(null);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState(0);
   const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
   const [isEditingMeta, setIsEditingMeta] = useState(false);
   const questionImgInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => () => imageUpload.current?.abort(), []);
+
   // Pop-up preview modal for entire bank
   const [viewingBank, setViewingBank] = useState<Bank | null>(null);
 
   // XML Import/Export states
   const [xmlFile, setXmlFile] = useState<File | null>(null);
-  const [xmlSubjectId, setXmlSubjectId] = useState("");
+  const [xmlTargetBank, setXmlTargetBank] = useState<Bank | null>(null);
   const [xmlError, setXmlError] = useState("");
   const [xmlPreviewing, setXmlPreviewing] = useState(false);
   const xmlRequest = useRef(0);
@@ -322,7 +388,9 @@ export function Banks({ teacherId }: { teacherId: string }) {
     setDraftRevision(0);
     setActiveStep(0);
     setCurrentQuestionIndex(0);
-    setQuestions([newQuestion()]); // Default tepat 1 butir soal!
+    const initialQuestions = [newQuestion()];
+    latestQuestions.current = initialQuestions;
+    setQuestions(initialQuestions);
     setEditor(true);
   }
 
@@ -370,6 +438,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
         }
       }
 
+      latestQuestions.current = qs;
       setQuestions(qs);
       setCurrentQuestionIndex(add && qs.length > 1 ? qs.length - 1 : 0);
       setEditor(edit);
@@ -379,6 +448,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
   }
 
   function updateQuestions(next: BankQuestion[]) {
+    latestQuestions.current = next;
     setQuestions(next);
     if (selected && !isNewBank) {
       try {
@@ -391,11 +461,19 @@ export function Banks({ teacherId }: { teacherId: string }) {
   }
 
   function updateQuestion(index: number, patch: Partial<BankQuestion>) {
-    updateQuestions(questions.map((q, i) => (i === index ? { ...q, ...patch } : q)));
+    updateQuestions(latestQuestions.current.map((q, i) => (i === index ? { ...q, ...patch } : q)));
+  }
+
+  function updateOption(questionIndex: number, optionId: string, patch: Partial<BankOption>) {
+    const question = latestQuestions.current[questionIndex];
+    if (!question?.options.some(option => option.id === optionId)) return;
+    updateQuestion(questionIndex, {
+      options: question.options.map(option => option.id === optionId ? { ...option, ...patch } : option),
+    });
   }
 
   async function saveDraft(commit: boolean) {
-    if (!selected) return;
+    if (!selected || imageUpload.current) return;
     setBusy(true);
     setError("");
     try {
@@ -508,7 +586,11 @@ export function Banks({ teacherId }: { teacherId: string }) {
     }
   }
 
-  async function upload(file: File, index: number, optionIndex?: number) {
+  async function upload(file: File, index: number, optionId?: string) {
+    if (imageUpload.current) return;
+    const request = new AbortController();
+    imageUpload.current = request;
+    setImageBusy(true);
     setError("");
     try {
       const data = new FormData();
@@ -516,17 +598,19 @@ export function Banks({ teacherId }: { teacherId: string }) {
       const result = await staffApi<{ url: string }>("/api/question-banks/media", {
         method: "POST",
         body: data,
+        signal: request.signal,
       });
-      const q = questions[index];
-      if (optionIndex === undefined) {
+      if (request.signal.aborted) return;
+      if (optionId === undefined) {
         updateQuestion(index, { imageUrl: result.url });
       } else {
-        updateQuestion(index, {
-          options: q.options.map((o, i) => (i === optionIndex ? { ...o, imageUrl: result.url } : o)),
-        });
+        updateOption(index, optionId, { imageUrl: result.url });
       }
     } catch (e) {
-      setError(message(e));
+      if (!request.signal.aborted) setError(message(e));
+    } finally {
+      imageUpload.current = null;
+      if (!request.signal.aborted) setImageBusy(false);
     }
   }
 
@@ -535,11 +619,12 @@ export function Banks({ teacherId }: { teacherId: string }) {
     xmlRequest.current++;
     setBackup(null);
     setXmlFile(null);
+    setXmlTargetBank(null);
     setXmlPreviewing(false);
     setXmlError("");
   }
 
-  async function prepareXml(file: File) {
+  async function prepareXml(file: File, bank: Bank) {
     if (xmlImportPending.current) return;
     const request = ++xmlRequest.current;
     setError("");
@@ -550,12 +635,11 @@ export function Banks({ teacherId }: { teacherId: string }) {
     setNoticeBankId(null);
     setLegacyImport(null);
     try {
-      const preview = await readBankXml(file);
+      const preview = await readBankXml(file, bank.id);
       if (request !== xmlRequest.current) return;
       setBackup(preview);
       setXmlFile(file);
-      const initial = subjects.find(s => s.id === folder && s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived);
-      setXmlSubjectId(initial?.id || "");
+      setXmlTargetBank(bank);
     } catch (e) {
       if (request === xmlRequest.current) setXmlError(message(e));
     } finally {
@@ -565,33 +649,23 @@ export function Banks({ teacherId }: { teacherId: string }) {
 
   async function confirmImport() {
     if (xmlImportPending.current || xmlPreviewing) return;
-    const subject = subjects.find(s => s.id === xmlSubjectId && s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived);
-    if (!subject || !backup || !xmlFile) return;
+    if (!xmlTargetBank || !backup || !xmlFile) return;
     xmlImportPending.current = true;
     setBusy(true);
     setError("");
     setXmlError("");
     try {
-      const result = await importBankXml(xmlFile, subject);
+      const result = await importBankXml(xmlFile, xmlTargetBank.id, backup.bank.revision);
       setBackup(null);
       setXmlFile(null);
-      setNoticeBankId(result.draftId ? null : result.bankId);
-      setLegacyImport(result.draftId && result.draftOwnedByCaller ? { bankId: result.bankId, draftId: result.draftId } : null);
-      const status = result.draftId
-        ? result.draftOwnedByCaller
-          ? "XML ini sudah memiliki draf lama. Buka draf untuk memeriksa dan menyimpannya."
-          : "XML ini sudah memiliki draf milik guru lain yang belum disimpan ke bank."
-        : result.alreadyImported
-          ? `XML sudah pernah diimpor. Bank saat ini berisi ${result.questionCount} soal; tidak ada soal yang ditambahkan.`
-          : `${result.questionCount} soal berhasil diimpor dan disimpan ke bank.`;
-      setNotice([status, ...result.warnings].join(" "));
+      setNoticeBankId(xmlTargetBank.id);
+      setNotice(result.alreadyImported ? "File XML ini sudah pernah ditambahkan ke bank." : `${result.questionCount} soal berhasil ditambahkan ke ${xmlTargetBank.title}.`);
       queryCache.invalidate("/api/question-banks");
-      queryCache.invalidate("/api/subjects");
       listRequest.current++;
-      setSelectedGradeId(subject.gradeLevelId!);
-      switchFolder(subject.id);
+      setSelectedGradeId(backup.bank.gradeLevelId);
+      switchFolder(backup.bank.subjectId);
       try {
-        const params = new URLSearchParams({ limit: "25", subjectId: subject.id, gradeLevelId: subject.gradeLevelId! });
+        const params = new URLSearchParams({ limit: "25", subjectId: backup.bank.subjectId, gradeLevelId: backup.bank.gradeLevelId });
         const key = `/api/question-banks?${params}`;
         const [fresh, masterUpdated] = await Promise.all([
           staffApi<{ items: Bank[]; nextCursor: string | null }>(key),
@@ -650,6 +724,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
           <MotionButton
             className="bank-back-link"
             type="button"
+            disabled={imageBusy}
             onClick={() => {
               setEditor(false);
               setSelected(null);
@@ -666,7 +741,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                 key={label}
                 className={`bank-step-item ${index === activeStep ? "active" : index < activeStep ? "complete" : ""}`}
                 onClick={() => {
-                  if (index <= activeStep + 1) setActiveStep(index);
+                  if (!imageBusy && index <= activeStep + 1) setActiveStep(index);
                 }}
               >
                 <span className="bank-step-circle">{index + 1}</span>
@@ -778,6 +853,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
         </div>
 
         <ErrorText error={error} />
+        {imageBusy && <p className="staff-note" role="status">Gambar sedang diunggah…</p>}
 
         {/* ─── TAHAP 1: BUAT SOAL (SPLIT VIEW EDITOR & PREVIEW) ───────── */}
         {activeStep === 0 && currentQ && (
@@ -814,7 +890,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                 <MotionButton
                   type="button"
                   className="bank-icon-btn danger"
-                  disabled={questions.length <= 1}
+                  disabled={questions.length <= 1 || imageBusy}
                   title="Hapus butir soal saat ini"
                   aria-label="Hapus butir soal saat ini"
                   onClick={() => {
@@ -862,11 +938,12 @@ export function Banks({ teacherId }: { teacherId: string }) {
                   </div>
 
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#17171a", marginBottom: 6 }}>
+                    <label htmlFor="bank-question-points" style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#17171a", marginBottom: 6 }}>
                       Bobot Poin *
                     </label>
                     <div className="bank-point-shell">
                       <input
+                        id="bank-question-points"
                         type="number"
                         min="1"
                         max="100"
@@ -877,7 +954,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                           })
                         }
                       />
-                      <span className="bank-point-suffix">Poin</span>
+                      <span className="bank-point-suffix" aria-hidden="true">Poin</span>
                     </div>
                   </div>
                 </div>
@@ -888,6 +965,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                     Pertanyaan *
                   </label>
                   <EquationEditor
+                    key={currentQuestionIndex}
                     label={`Isi soal ${currentQuestionIndex + 1}`}
                     value={(currentQ.content as JSONContent) || blankDoc()}
                     onChange={(doc) =>
@@ -897,15 +975,19 @@ export function Banks({ teacherId }: { teacherId: string }) {
                       })
                     }
                     onImageClick={() => questionImgInputRef.current?.click()}
+                    imageDisabled={imageBusy}
                   />
                   <input
                     ref={questionImgInputRef}
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
                     style={{ display: "none" }}
-                    onChange={(e) =>
-                      e.target.files?.[0] && void upload(e.target.files[0], currentQuestionIndex)
-                    }
+                    disabled={imageBusy}
+                    onChange={event => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (file) void upload(file, currentQuestionIndex);
+                    }}
                   />
                   {currentQ.imageUrl && (
                     <div className="bank-attached-img">
@@ -926,6 +1008,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                           className="bank-toolbar-btn"
                           style={{ color: "#de5558" }}
                           title="Hapus gambar"
+                          disabled={imageBusy}
                           onClick={() =>
                             updateQuestion(currentQuestionIndex, { imageUrl: undefined, imageAlt: undefined })
                           }
@@ -963,7 +1046,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                           type="button"
                           className="bank-step-btn"
                           title="Kurangi opsi"
-                          disabled={currentQ.options.length <= 2}
+                          disabled={currentQ.options.length <= 2 || imageBusy}
                           onClick={() => {
                             if (currentQ.options.length <= 2) return;
                             const next = currentQ.options.slice(0, -1);
@@ -1010,7 +1093,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                             : currentQ.correctAnswer === opt.id;
                         return (
                           <div
-                            key={opt.id}
+                            key={`${currentQuestionIndex}:${opt.id}`}
                             className={`bank-option-row ${isKey ? "is-selected" : ""}`}
                           >
                             <span className="bank-option-drag" title="Ubah urutan">
@@ -1035,17 +1118,12 @@ export function Banks({ teacherId }: { teacherId: string }) {
                               aria-label={`Pilih opsi ${opt.label || String.fromCharCode(65 + j)} sebagai kunci`}
                               title="Klik untuk menjadikan kunci jawaban"
                             />
-                            <input
-                              className="bank-option-input"
-                              placeholder={`Tulis pilihan jawaban ${opt.label || String.fromCharCode(65 + j)}...`}
-                              value={opt.text || ""}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                const nextOptions = currentQ.options.map((item, k) =>
-                                  k === j ? { ...item, text: val, content: blankDoc(val) } : item
-                                );
-                                updateQuestion(currentQuestionIndex, { options: nextOptions });
-                              }}
+                            <BankAnswerEditor
+                              option={opt}
+                              label={`Pilihan jawaban ${opt.label || String.fromCharCode(65 + j)}`}
+                              imageBusy={imageBusy}
+                              onChange={patch => updateOption(currentQuestionIndex, opt.id, patch)}
+                              onImage={file => void upload(file, currentQuestionIndex, opt.id)}
                             />
                             {currentQ.options.length > 2 && (
                               <button
@@ -1053,6 +1131,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                                 className="bank-option-trash"
                                 title="Hapus opsi"
                                 aria-label={`Hapus pilihan ${opt.label || String.fromCharCode(65 + j)}`}
+                                disabled={imageBusy}
                                 onClick={() => {
                                   const next = currentQ.options.filter((_, k) => k !== j);
                                   updateQuestion(currentQuestionIndex, {
@@ -1109,6 +1188,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                     <button
                       type="button"
                       className="bank-btn-cancel"
+                      disabled={imageBusy}
                       onClick={() => {
                         setEditor(false);
                         setSelected(null);
@@ -1120,6 +1200,7 @@ export function Banks({ teacherId }: { teacherId: string }) {
                     <MotionButton
                       type="button"
                       className="bank-btn-save"
+                      disabled={imageBusy}
                       aria-label="Lanjutkan ke Pratinjau Siswa →"
                       onClick={() => setActiveStep(1)}
                     >
@@ -1500,18 +1581,6 @@ export function Banks({ teacherId }: { teacherId: string }) {
           <Link className="staff-secondary" href="/dashboard/kelas-mapel">
             <Icon name="plus" size={14} /> Kelola mata pelajaran
           </Link>
-          <label className="staff-secondary staff-file">
-            Impor XML
-            <input
-              type="file"
-              disabled={busy || xmlPreviewing}
-              accept=".xml,application/xml,text/xml"
-              onChange={(e) => {
-                if (e.target.files?.[0]) void prepareXml(e.target.files[0]);
-                e.target.value = "";
-              }}
-            />
-          </label>
           <MotionButton className="staff-primary" disabled={masterLoading} onClick={() => startNewQuestionBank()}>
             <Icon name="plus" size={14} /> Buat Soal
           </MotionButton>
@@ -1642,18 +1711,6 @@ export function Banks({ teacherId }: { teacherId: string }) {
               >
                 Hapus folder
               </MotionButton>
-              <label className="staff-secondary staff-file">
-                Impor XML
-                <input
-                  type="file"
-                  disabled={busy || xmlPreviewing}
-              accept=".xml,application/xml,text/xml"
-                  onChange={(e) => {
-                    if (e.target.files?.[0]) void prepareXml(e.target.files[0]);
-                    e.target.value = "";
-                  }}
-                />
-              </label>
               <MotionButton className="staff-primary" onClick={() => setBankOpen(true)}>
                 <Icon name="plus" size={16} /> Buat bank
               </MotionButton>
@@ -1689,6 +1746,14 @@ export function Banks({ teacherId }: { teacherId: string }) {
                       Pindahkan
                     </MotionButton>
                     <MotionButton onClick={() => void exportXml(b)}>Ekspor XML</MotionButton>
+                    <label className="staff-secondary staff-file">
+                      Impor XML
+                      <input type="file" disabled={busy || xmlPreviewing} accept=".xml,application/xml,text/xml" onChange={event => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        if (file) void prepareXml(file, b);
+                      }} />
+                    </label>
                   </div>
                 </div>
               ))}
@@ -1868,29 +1933,14 @@ export function Banks({ teacherId }: { teacherId: string }) {
           <p>
             <strong>{backup?.title}</strong> · {backup?.questionCount} soal
           </p>
-          <p>Soal yang valid langsung disimpan ke bank pada mata pelajaran tujuan.</p>
+          <p>Soal akan ditambahkan ke bank yang dipilih.</p>
+          {backup?.bank && <p><strong>Tujuan:</strong> Tingkat {backup.bank.grade} · {backup.bank.subject} · {backup.bank.title}<br />{backup.totalQuestionCount} soal saat ini, menjadi {backup.totalQuestionCount + backup.questionCount} soal.</p>}
           {!!backup?.externalMediaCount && <p className="staff-note">Gambar eksternal tetap membutuhkan jaringan.</p>}
           {backup?.warnings.map((warning) => (
             <p className="staff-note" key={warning}>
               {warning}
             </p>
           ))}
-          <label>
-            Mata pelajaran tujuan
-            <select
-              value={xmlSubjectId}
-              disabled={busy}
-              onChange={(e) => setXmlSubjectId(e.target.value)}
-              required
-            >
-              <option value="" disabled>Pilih mata pelajaran tujuan...</option>
-              {subjects.filter(s => s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}{s.gradeLevel ? ` · ${s.gradeLevel.name}` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
           <ErrorText error={xmlError || error} />
           <div className="staff-dialog-actions">
             <MotionButton
@@ -1902,10 +1952,10 @@ export function Banks({ teacherId }: { teacherId: string }) {
             </MotionButton>
             <MotionButton
               className="staff-primary"
-              disabled={busy || xmlPreviewing || !subjects.some(s => s.id === xmlSubjectId && s.gradeLevelId && !s.isArchived && !s.gradeLevel?.isArchived)}
+              disabled={busy || xmlPreviewing || !xmlTargetBank}
               onClick={() => void confirmImport()}
             >
-              {busy ? "Mengimpor…" : "Impor ke bank"}
+              {busy ? "Mengimpor…" : `Tambahkan ${backup?.questionCount || 0} soal`}
             </MotionButton>
           </div>
         </div>

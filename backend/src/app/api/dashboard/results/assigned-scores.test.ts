@@ -75,11 +75,11 @@ test("scores use the five assigned questions across submission, review and expor
   assert.equal(pool.length, 10);
   const params = { params: Promise.resolve({ id: exam.id }) };
 
-  async function addStudent(name: string, nisn: string) {
+  async function addStudent(name: string, nisn: string, examId = exam.id) {
     const id = randomUUID();
-    const token = auth.generateStudentSessionToken({ studentId: id, examId: exam.id, nisn });
+    const token = auth.generateStudentSessionToken({ studentId: id, examId, nisn });
     await prisma.student.create({
-      data: { id, examId: exam.id, name, nisn, status: "active", sessionTokenHash: auth.hashStudentToken(token) },
+      data: { id, examId, name, nisn, status: "active", sessionTokenHash: auth.hashStudentToken(token) },
     });
     const request = (path: string, method = "GET", body?: unknown) => new NextRequest(`http://localhost${path}`, {
       method, headers: { "x-student-session": token, "Content-Type": "application/json" },
@@ -191,4 +191,83 @@ test("scores use the five assigned questions across submission, review and expor
     const finalSheet = await scoreSheet(await examXlsx.GET(teacherRequest("/export/xlsx"), params));
     assert.equal(finalSheet.getCell("F4").value, 90);
   });
+
+  const otherBank = await prisma.questionBank.create({
+    data: {
+      title: "Bank dengan ID dan label berbeda", subject: subject.name, subjectId: subject.id,
+      createdBy: teacher.id, updatedBy: teacher.id,
+      questions: { create: [30, 70, 100].map((points, index) => ({
+        orderIndex: index + 1, questionText: `Bobot ${points}`, type: index === 0 ? "latex" : "single_choice",
+        options: [{ id: "opt-1", label: "A", text: "Benar" }, { id: "opt-2", label: "B", text: "Salah" }],
+        correctAnswer: "opt-1", correctAnswers: ["opt-2"], points,
+      })) },
+    },
+    include: { questions: { orderBy: { orderIndex: "asc" } } },
+  });
+
+  for (const [mode, indexes, expectedScore] of [
+    ["manual", [0, 1], 30],
+    ["random_once", [1, 2], 41.2],
+    ["random_per_student", [0, 1, 2], null],
+  ] as const) {
+    await t.test(`${mode} uses the delivered weights and matches bank option IDs to submitted labels`, async () => {
+      const created = await data(await exams.POST(new NextRequest("http://localhost/api/exams", {
+        method: "POST", headers: { ...teacherHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: `Paket ${mode}`, durationMinutes: 30, subjectId: subject.id, bankId: otherBank.id,
+          bankRevision: otherBank.revision, questionIds: indexes.map(index => otherBank.questions[index].id),
+          settings: {
+            question_selection: { mode, ...(mode !== "manual" ? { count: 2 } : {}) },
+            randomize_choices: true, allow_answer_review: true,
+          },
+        }),
+      })), 201);
+      const active = await prisma.exam.update({ where: { id: created.id }, data: { status: "active" } });
+      const first = await addStudent("Peserta Benar Sebagian", "1000000003", active.id);
+      const second = await addStudent("Peserta Benar Semua", "1000000004", active.id);
+      const expected = new Map<string, number>();
+
+      for (const participant of [first, second]) {
+        const delivered = await data(await session.GET(participant.request("/api/exam-session")));
+        const questions = delivered.questions as { id: string; points: number; options: { label: string; text: string }[] }[];
+        assert.equal(questions.length, 2);
+        if (expectedScore !== null) {
+          assert.deepEqual(new Set(questions.map(q => q.points)), new Set(indexes.map(index => otherBank.questions[index].points)));
+        }
+        const lowestWeight = questions.reduce((lowest, question) => question.points < lowest.points ? question : lowest);
+        const answered = participant === first ? [lowestWeight] : questions;
+        for (const question of answered) {
+          const correct = question.options.find(option => option.text === "Benar")!;
+          const saved = await data(await answer.POST(participant.request("/api/exam-session/answer", "POST", {
+            questionId: question.id, selectedOption: correct.label,
+          })));
+          assert.equal(saved.selectedOption, "A");
+        }
+        const total = questions.reduce((sum, question) => sum + question.points, 0);
+        const earned = answered.reduce((sum, question) => sum + question.points, 0);
+        const score = Math.round(earned * 1000 / total) / 10;
+        if (participant === first && expectedScore !== null) assert.equal(score, expectedScore);
+        expected.set(participant.id, score);
+        const submitted = await data(await submit.POST(participant.request("/api/exam-session/submit", "POST")));
+        assert.equal(submitted.score, score);
+        const record = await prisma.student.findUniqueOrThrow({ where: { id: participant.id } });
+        const review = await buildStudentReview({ ...record, exam: active });
+        assert.deepEqual([review.summary?.earnedPoints, review.summary?.totalPoints, review.summary?.score], [earned, total, score]);
+        assert.deepEqual(review.questions.map(question => question.id), questions.map(question => question.id));
+        const reviewed = review.questions.find(question => question.id === answered[0].id);
+        assert.equal(reviewed?.correctAnswer, "A");
+        assert.equal(reviewed?.isCorrect, true);
+        const detail = await data(await studentResults.GET(teacherRequest("/student-results"), {
+          params: Promise.resolve({ id: active.id, sid: participant.id }),
+        }));
+        const detailed = detail.answers.find((question: { questionId: string }) => question.questionId === answered[0].id);
+        assert.deepEqual([detail.summary.finalScore, detailed?.correctAnswer, detailed?.selectedOption], [score, "A", "A"]);
+      }
+
+      await prisma.answer.updateMany({ where: { studentId: first.id }, data: { isCorrect: false } });
+      const list = await data(await results.GET(teacherRequest(`/api/dashboard/results?examId=${active.id}`)));
+      assert.equal(list.attempts.length, expected.size);
+      for (const { student } of list.attempts) assert.equal(student.finalScore, expected.get(student.studentId));
+    });
+  }
 });

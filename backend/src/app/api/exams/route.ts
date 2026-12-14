@@ -284,7 +284,11 @@ export async function POST(req: NextRequest) {
           examId: created.id, orderIndex: idx + 1, questionText: q.questionText,
           content: q.content === null ? undefined : q.content as any, imageUrl: q.imageUrl, imageAlt: q.imageAlt,
           hint: q.hint, hintContent: q.hintContent === null ? undefined : q.hintContent as any, type: q.type,
-          options: q.options as any, correctAnswer: Array.isArray(q.correctAnswers) && q.correctAnswers.length ? q.correctAnswers.join(",") : q.correctAnswer || "", points: q.points,
+          options: q.options as any,
+          correctAnswer: q.type === "multi_select" && Array.isArray(q.correctAnswers) && q.correctAnswers.length
+            ? q.correctAnswers.join(",")
+            : q.correctAnswer || "",
+          points: q.points,
         })) });
       }
 

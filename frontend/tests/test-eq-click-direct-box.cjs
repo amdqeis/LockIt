@@ -50,47 +50,37 @@ const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
     const title = page.locator('#bank-creator-title');
     await title.waitFor();
 
-    // Pastikan sebelum klik Eq belum ada box persamaan
-    assert.equal(await page.locator('.equation-math-box').count(), 0);
+    const prompt = page.getByRole('textbox', { name: 'Isi soal 1' });
+    await prompt.waitFor();
+    assert.match(await prompt.getAttribute('data-placeholder'), /mulai mengetik soal/);
+    assert.match(await prompt.evaluate(el => getComputedStyle(el, '::before').content), /mulai mengetik soal/);
+    await prompt.click();
+    await page.keyboard.type('Hitung ');
+    await page.getByRole('toolbar', { name: 'Toolbar editor pertanyaan' })
+      .getByRole('button', { name: 'Equation', exact: true }).click();
 
-    // Klik tombol "Eq" di toolbar
-    const eqBtn = page.locator('.bank-editor-toolbar button:has-text("Eq")');
-    await eqBtn.waitFor();
-    await eqBtn.click();
+    const formula = prompt.locator('.equation-math-box.is-inline math-field');
+    await formula.waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches('.equation-prose math-field'));
+    const ribbon = page.getByRole('region', { name: 'Simbol rumus' });
+    await ribbon.getByRole('button', { name: 'Logaritma berbasis', exact: true }).click();
+    assert.equal(await prompt.locator('math-field').count(), 1);
+    assert.match(await formula.evaluate(el => el.value), /\\log.*\\placeholder/);
+    await page.keyboard.type('2');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('8');
+    const completed = await formula.evaluate(el => el.value);
+    assert.match(completed, /\\log_\{?2/);
+    assert.match(completed, /8/);
+    assert.doesNotMatch(completed, /\\placeholder/);
 
-    // Verifikasi LANGSUNG MUNCUL BOX KOTAK TIPIS inline with text
-    const mathBox = page.locator('.equation-math-box').first();
-    await mathBox.waitFor({ state: 'visible' });
-    assert.ok(await mathBox.isVisible(), 'Box persamaan kotak tipis harus langsung muncul saat tombol Eq diklik');
-
-    // Verifikasi BOX AJA, GAADA SIMBOL APAPUN LAIN
-    // 1. Tidak ada caption "Persamaan"
-    assert.equal(await mathBox.locator('.equation-caption').count(), 0);
-    // 2. Tidak ada ribbon/symbols di dalam box
-    assert.equal(await mathBox.locator('.mathway-ribbon').count(), 0);
-    // 3. Tidak ada svg / tombol ikon di dalam box
-    assert.equal(await mathBox.locator('svg').count(), 0);
-    assert.equal(await mathBox.locator('button').count(), 0);
-
-    // 4. Di dalam box HANYA ada math-field tempat mengetik equation
-    const mathField = mathBox.locator('math-field');
-    await mathField.waitFor();
-    assert.equal(await mathField.count(), 1, 'Di dalam box hanya ada math-field');
-
-    // Ketik persamaan langsung ke dalam math-field
-    await page.locator('math-field').first().click();
-    await page.keyboard.type('\\sin x');
-    await page.waitForTimeout(300);
-
-    // Verifikasi bahwa math-field dapat menerima input
-    const val = await page.locator('math-field').first().evaluate(el => el.value);
-    assert.ok(val !== undefined, 'Mathfield harus terdefinisi');
-
-    // Screenshot box kotak tipis inline di dalam teks
-    await page.screenshot({ path: '/tmp/verified-eq-direct-box.png', fullPage: true });
-
+    await page.getByRole('toolbar', { name: 'Toolbar editor pertanyaan' })
+      .getByRole('button', { name: 'Tampilkan simbol rumus' }).click();
+    await ribbon.waitFor({ state: 'hidden' });
+    assert.equal(await formula.evaluate(el => el.value), completed);
     assert.deepEqual(errors, []);
-    console.log('PASS: Klik tombol Eq langsung memunculkan box kotak tipis inline murni tempat mengetik equation');
+    console.log('PASS: direct inline editing and logarithm templates in a collapsible symbol ribbon');
+
   } finally {
     await context.close();
     await browser.close();

@@ -127,6 +127,13 @@ test("multi-select: case-insensitive dan multi-character IDs", () => {
   assert.equal(result.earnedPoints, 5);
 });
 
+test("multi-select matches saved labels and older option IDs without changing partial credit", () => {
+  const options = sampleOptions.map(option => ({ ...option, id: `opt-${option.id.toLowerCase()}` })).reverse();
+  assert.equal(calculateMultiSelectScore("A,B", "opt-a,opt-b", options, 10).earnedPoints, 10);
+  assert.equal(calculateMultiSelectScore(" A, opt-a, C ", "opt-a,opt-b", options, 10).earnedPoints, 2.5);
+  assert.equal(calculateMultiSelectScore("C,D", "opt-a,opt-b", options, 10).earnedPoints, 0);
+});
+
 test("single choice dan short answer tetap berperilaku konsisten", () => {
   const singleQ = { id: "sq1", type: "single_choice", points: 5, correctAnswer: "B", options: sampleOptions };
   const shortQ = { id: "sh1", type: "short_answer", points: 8, correctAnswer: "", options: [] };

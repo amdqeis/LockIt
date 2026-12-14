@@ -1,3 +1,5 @@
+import { toChoiceLabels } from "@/lib/student-answer";
+
 export type ScoredQuestion = {
   id: string;
   type: string;
@@ -53,14 +55,13 @@ export function calculateMultiSelectScore(
   isFullCorrect: boolean;
   isPartiallyCorrect: boolean;
 } {
+  const optionsList = parseOptionsList(options);
   const correctKeys = new Set(
-    (correctAnswer || "")
+    toChoiceLabels(optionsList, correctAnswer || "", "id")
       .split(",")
-      .map(s => s.trim().toUpperCase())
       .filter(Boolean)
   );
   const x = correctKeys.size;
-  const optionsList = parseOptionsList(options);
   const n = optionsList.length;
 
   if (x === 0 || n === 0 || questionPoints <= 0) {
@@ -73,9 +74,8 @@ export function calculateMultiSelectScore(
   }
 
   const selectedKeys = new Set(
-    (selectedOption || "")
+    toChoiceLabels(optionsList, selectedOption || "", "label")
       .split(",")
-      .map(s => s.trim().toUpperCase())
       .filter(Boolean)
   );
 
@@ -149,10 +149,11 @@ export function calculateQuestionScore(
     };
   }
 
-  if (question.type === "single_choice") {
+  if (question.type === "single_choice" || question.type === "latex") {
     if (question.correctAnswer !== undefined && question.correctAnswer !== null) {
-      const studentChoice = answer?.selectedOption?.trim().toUpperCase() || "";
-      const correctChoice = question.correctAnswer.trim().toUpperCase();
+      const optionsList = parseOptionsList(question.options);
+      const studentChoice = toChoiceLabels(optionsList, answer?.selectedOption || "", "label");
+      const correctChoice = toChoiceLabels(optionsList, question.correctAnswer, "id");
       const isCorrect = studentChoice.length > 0 && studentChoice === correctChoice;
       return {
         earnedPoints: isCorrect ? maxPoints : 0,

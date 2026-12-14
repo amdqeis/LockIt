@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { databaseIsEmpty, hash, migrations, prisma } from "./migration-guard.mjs";
 
 // This snapshot may only initialize a new, completely empty database.
-const schemaHash = "884b80de96e22a554ae5f9868b193fa30bc3149adfd2434323caa513efed6d47";
+const schemaHash = "b20c2eee3cb1564a4907451bd4d0661ab039c1cce39b027c66373df3451da45d";
 const prismaCli = createRequire(import.meta.url).resolve("prisma/build/index.js");
 const baseline = [
   ["20261027_rename_session_token_to_hash", "b70d42aca88198a1b75c6c01a0562c9a1de3c06a1df580ab4e3945da2b7e9045"],
@@ -15,6 +15,10 @@ const baseline = [
   ["20261108_exam_admission_violation_cycles", "d20d4cefde63bb8ef4f07c95963e931614de679335f58720474dac899f6758ba"],
   ["20261109_dashboard_metadata", "798b3f57ec763a9ac3f37b515292cd3e42b485a8773f72620d36c3746306db86"],
   ["20261110_academic_hierarchy_and_backup", "f3085fd1e296350831b39e906cf2785b22ae664533f40fadfdfad4690154a871"],
+  ["20261111_student_question_assignment_and_recovery", "3f86c18f4c6c34d006e8c157b762562a30ccde1f102f8ed40d042580edfe17cc"],
+  ["20261125_background_grading", "9fc25f831300b60700497b63eede744821f1d41a7eef374d61f6ff0912828445"],
+  ["20261126_answer_write_revision", "04f4a60f9516f36353b3f66e95d758e07415686f41dcbc5305e991c7600d68c0"],
+  ["20261215_bank_xml_import_target", "2a09dbb97ddcbefd55d920cba34c007a6c4148c47caf22d0d41d3c8eb27af18d"],
 ];
 function run(...args) {
   const result = spawnSync(process.execPath, [prismaCli, ...args], { stdio: "inherit", env: process.env });

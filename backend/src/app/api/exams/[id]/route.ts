@@ -243,7 +243,11 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
           examId: id, orderIndex: index + 1, questionText: q.questionText,
           content: q.content === null ? undefined : q.content as any, imageUrl: q.imageUrl, imageAlt: q.imageAlt,
           hint: q.hint, hintContent: q.hintContent === null ? undefined : q.hintContent as any, type: q.type,
-          options: q.options as any, correctAnswer: Array.isArray(q.correctAnswers) && q.correctAnswers.length ? q.correctAnswers.join(",") : q.correctAnswer || "", points: q.points,
+          options: q.options as any,
+          correctAnswer: q.type === "multi_select" && Array.isArray(q.correctAnswers) && q.correctAnswers.length
+            ? q.correctAnswers.join(",")
+            : q.correctAnswer || "",
+          points: q.points,
         })) });
         await tx.exam.update({ where: { id }, data: { settings: { ...(updateData.settings || (typeof exam.settings === "object" && exam.settings !== null ? exam.settings : {})), bank_id: source.id, bank_title: source.title } } });
       }
