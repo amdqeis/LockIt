@@ -15,6 +15,7 @@
 - Login guru memakai judul Login sebagai guru, toggle ikon mata tampil/sembunyikan password, serta tautan Bukan guru? Masukkan kode ujian. Kedua tautan masuk mendapat warna hover/focus.
 - Animasi hero dan kartu Riwayat Ujian mengikuti progres scroll langsung tanpa spring delay; perubahan scale kartu diperkecil menjadi 0.96–1 agar lebih halus jaraknya.
 - Header overview dashboard disederhanakan menjadi judul Dashboard Guru tanpa eyebrow, sapaan, atau kalimat pendukung.
+- Workflow deploy pertama gagal karena `node:22-alpine` beralih ke Alpine 3.23 tanpa paket `postgresql16-client`; base image backend dipin ke Alpine 3.22 dan build image backend lokal lulus. Deploy ulang sedang berjalan.
 - Pemulihan: Overlay mengikuti recoveryRequired dari server; status nested student dibaca saat sinkronisasi/refresh tanpa mereset jumlah pelanggaran.
 - Verifikasi terbaru: Uji fullscreen-recovery.cjs lulus pada Chromium dengan fullscreen asli, mencakup penolakan pemulihan, pelanggaran baru, heartbeat, refresh, dan prioritas kunci pengawas; build/type-check/lint frontend lulus.
 - Batas verifikasi: API pengujian fullscreen disimulasikan; belum deploy atau verifikasi produksi. Verifikasi XML sebelumnya memakai PostgreSQL terisolasi dan unggahan nyata sekitar 18,6 MB.

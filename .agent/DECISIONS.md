@@ -261,3 +261,8 @@
 - Keputusan: Rekap, CSV, dan riwayat menghitung nilai dari penugasan yang tersimpan. Peserta lama tanpa penugasan tetap memakai soal ujian. Excel menahan nilai yang belum final seperti CSV per ujian.
 - Alasan: Peserta bisa menerima lima dari sepuluh soal kandidat; hanya poin maksimum dari lima soal itu yang berlaku, termasuk soal yang dibiarkan kosong.
 - Ditolak: Memakai bobot seluruh kandidat atau menebak paket dari jawaban yang tersimpan karena soal kosong akan hilang dari pembagi.
+
+### 2026-12-15 — Pin Alpine untuk client PostgreSQL backup
+- Keputusan: Gunakan `node:22-alpine3.22` pada backend agar `postgresql16-client` tetap tersedia.
+- Alasan: Build production gagal setelah tag bergulir `node:22-alpine` pindah ke Alpine 3.23, yang tidak lagi menyediakan paket versi 16. Versi client 16 dipertahankan untuk alur backup dan restore.
+- Ditolak: Mengganti ke client PostgreSQL 17/18 tanpa memastikan kompatibilitas dump dan restore dengan database production.

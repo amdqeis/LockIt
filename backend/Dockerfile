@@ -1,4 +1,4 @@
-FROM node:22-alpine
+FROM node:22-alpine3.22
 WORKDIR /app
 
 # Install curl for healthcheck, openssl for Prisma, and postgresql16-client for backup/restore
