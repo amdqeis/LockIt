@@ -1,8 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AnimatePresence,
+  motion,
+  useReducedMotion,
+  useScroll,
+  useSpring,
+  useTransform,
+} from "framer-motion";
 import { MotionButton } from "@/components/MotionButton";
 import { api, post } from "@/lib/api";
 import { HistorySkeleton } from "@/components/skeletons";
@@ -47,6 +54,23 @@ function getSubjectLabel(entry: Entry): string {
 
 export function History({ revision }: { onResume?: () => Promise<void>; revision: number }) {
   const reduceMotion = useReducedMotion();
+  const sectionRef = useRef<HTMLElement>(null);
+
+  const { scrollYProgress } = useScroll({
+    target: sectionRef,
+    offset: ["start end", "start 0.12"],
+  });
+  const smoothProgress = useSpring(scrollYProgress, {
+    stiffness: 135,
+    damping: 24,
+    mass: 0.8,
+  });
+
+  const cardY = useTransform(smoothProgress, [0, 1], [110, 0]);
+  const cardScale = useTransform(smoothProgress, [0, 1], [0.84, 1]);
+  const cardOpacity = useTransform(smoothProgress, [0, 0.45, 1], [0.18, 0.8, 1]);
+  const cardRadius = useTransform(smoothProgress, [0, 1], [32, 16]);
+
   const [items, setItems] = useState<Entry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,20 +140,21 @@ export function History({ revision }: { onResume?: () => Promise<void>; revision
   );
 
   return (
-    <motion.section
-      id="riwayat-ujian"
-      className="history"
-      aria-labelledby="history-title"
-      initial={reduceMotion ? false : { opacity: 0, y: 24 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.15 }}
-      transition={
-        reduceMotion
-          ? { duration: 0 }
-          : { duration: 0.42, ease: [0.22, 1, 0.36, 1] }
-      }
-    >
-      <div className="history-box">
+    <section ref={sectionRef} id="riwayat-ujian" className="history" aria-labelledby="history-title">
+      <motion.div
+        className="history-box"
+        style={
+          reduceMotion
+            ? undefined
+            : {
+                y: cardY,
+                scale: cardScale,
+                opacity: cardOpacity,
+                borderRadius: cardRadius,
+                transformOrigin: "center top",
+              }
+        }
+      >
         <div className="history-box-header">
           <h2 id="history-title">Riwayat ujian</h2>
         </div>
@@ -180,7 +205,16 @@ export function History({ revision }: { onResume?: () => Promise<void>; revision
                         aria-current={isSelected ? "true" : undefined}
                         onClick={() => setSelectedSubject(subject)}
                       >
-                        {subject}
+                        <span className="history-subject-label">
+                          {subject}
+                          {isSelected && (
+                            <motion.span
+                              layoutId={reduceMotion ? undefined : "history-subject-underline"}
+                              className="history-subject-underline"
+                              transition={{ type: "spring", stiffness: 360, damping: 30 }}
+                            />
+                          )}
+                        </span>
                       </button>
                     </li>
                   );
@@ -219,13 +253,22 @@ export function History({ revision }: { onResume?: () => Promise<void>; revision
                 <motion.ul
                   key={`${activeType}-${activeSubject ?? "none"}`}
                   className="history-list"
-                  initial={reduceMotion ? false : { opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  initial={reduceMotion ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.14 }}
                 >
-                  {visibleExams.map((entry) => (
-                    <li key={entry.studentId}>
+                  {visibleExams.map((entry, index) => (
+                    <motion.li
+                      key={entry.studentId}
+                      initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{
+                        duration: reduceMotion ? 0 : 0.24,
+                        delay: reduceMotion ? 0 : Math.min(index, 6) * 0.045,
+                        ease: [0.22, 1, 0.36, 1],
+                      }}
+                    >
                       <div className="history-main">
                         <strong>{entry.exam.title}</strong>
                         <span>
@@ -256,7 +299,7 @@ export function History({ revision }: { onResume?: () => Promise<void>; revision
                           </Link>
                         )}
                       </div>
-                    </li>
+                    </motion.li>
                   ))}
                 </motion.ul>
               </AnimatePresence>
@@ -276,7 +319,7 @@ export function History({ revision }: { onResume?: () => Promise<void>; revision
             )}
           </div>
         </div>
-      </div>
-    </motion.section>
+      </motion.div>
+    </section>
   );
 }
