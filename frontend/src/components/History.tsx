@@ -1,11 +1,13 @@
 "use client";
 
-import { MotionButton } from "@/components/MotionButton";
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { motion, useReducedMotion } from "framer-motion";
+import { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { MotionButton } from "@/components/MotionButton";
 import { api, post } from "@/lib/api";
 import { HistorySkeleton } from "@/components/skeletons";
+
+type ExamType = "Quiz" | "UTS" | "UAS";
 
 type Entry = {
   studentId: string;
@@ -18,27 +20,39 @@ type Entry = {
   canReview: boolean;
   canResume: boolean;
   isLocked: boolean;
-  exam: { title: string; status: string; className: string | null };
+  exam: {
+    title: string;
+    status: string;
+    className: string | null;
+    subjectName?: string | null;
+    examType?: string | null;
+  };
 };
+
 type HistoryPage = { items: Entry[]; nextCursor: string | null };
 
-const status: Record<string, string> = {
-  waiting: "Menunggu persetujuan",
-  accepted: "Disetujui",
-  active: "Sedang berlangsung",
-  disconnected: "Terputus",
-  submitted: "Selesai",
-  rejected: "Ditolak",
-  kicked: "Dikeluarkan",
-};
+const EXAM_TYPES: ExamType[] = ["Quiz", "UTS", "UAS"];
 
-export function History({ onResume, revision }: { onResume: () => Promise<void>; revision: number }) {
+function normalizeExamType(raw?: string | null, title?: string): ExamType {
+  const value = `${raw || ""} ${title || ""}`.toLowerCase();
+  if (value.includes("uts") || value.includes("tengah semester")) return "UTS";
+  if (value.includes("uas") || value.includes("akhir semester")) return "UAS";
+  return "Quiz";
+}
+
+function getSubjectLabel(entry: Entry): string {
+  const name = entry.exam.subjectName?.trim();
+  return name && name.length > 0 ? name : "Umum";
+}
+
+export function History({ revision }: { onResume?: () => Promise<void>; revision: number }) {
   const reduceMotion = useReducedMotion();
   const [items, setItems] = useState<Entry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [busyId, setBusyId] = useState("");
+  const [activeType, setActiveType] = useState<ExamType>("Quiz");
+  const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
 
   async function load(next?: string) {
     setLoading(true);
@@ -64,123 +78,205 @@ export function History({ onResume, revision }: { onResume: () => Promise<void>;
     return () => clearTimeout(timer);
   }, [revision]);
 
-  async function resume(entry: Entry) {
-    setBusyId(entry.studentId);
-    setError("");
-    try {
-      await post(`/api/student-history/${encodeURIComponent(entry.studentId)}/resume`);
-      await onResume();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Sesi tidak dapat dilanjutkan.");
-    } finally {
-      setBusyId("");
+  const completedItems = useMemo(
+    () => items.filter((entry) => entry.status === "submitted" || entry.submittedAt !== null),
+    [items]
+  );
+
+  const itemsForType = useMemo(
+    () =>
+      completedItems.filter(
+        (entry) => normalizeExamType(entry.exam.examType, entry.exam.title) === activeType
+      ),
+    [completedItems, activeType]
+  );
+
+  const subjects = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const entry of itemsForType) {
+      const label = getSubjectLabel(entry);
+      if (!seen.has(label)) {
+        seen.add(label);
+        list.push(label);
+      }
     }
-  }
+    return list;
+  }, [itemsForType]);
+
+  const activeSubject =
+    selectedSubject && subjects.includes(selectedSubject) ? selectedSubject : (subjects[0] ?? null);
+
+  const visibleExams = useMemo(
+    () =>
+      activeSubject
+        ? itemsForType.filter((entry) => getSubjectLabel(entry) === activeSubject)
+        : [],
+    [itemsForType, activeSubject]
+  );
 
   return (
     <motion.section
-      layout="position"
-      initial={reduceMotion ? false : { opacity: 0.75, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
+      id="riwayat-ujian"
+      className="history"
+      aria-labelledby="history-title"
+      initial={reduceMotion ? false : { opacity: 0, y: 24 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.15 }}
       transition={
         reduceMotion
           ? { duration: 0 }
-          : {
-              opacity: { duration: 0.32, delay: 0.12 },
-              y: { duration: 0.32, delay: 0.12 },
-              layout: { type: "spring", stiffness: 270, damping: 31, mass: 0.95 },
-            }
+          : { duration: 0.42, ease: [0.22, 1, 0.36, 1] }
       }
-      className="history"
-      aria-labelledby="history-title"
     >
-      <div className="section-heading">
-        <div>
+      <div className="history-box">
+        <div className="history-box-header">
           <h2 id="history-title">Riwayat ujian</h2>
-          <p>Ujian yang pernah dibuka di browser ini.</p>
+        </div>
+
+        <div className="history-type-tabs" role="tablist" aria-label="Kategori ujian">
+          {EXAM_TYPES.map((type) => {
+            const isActive = activeType === type;
+            return (
+              <button
+                key={type}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`history-type-tab${isActive ? " active" : ""}`}
+                onClick={() => {
+                  setActiveType(type);
+                  setSelectedSubject(null);
+                }}
+              >
+                <span>{type}</span>
+                {isActive && (
+                  <motion.span
+                    layoutId={reduceMotion ? undefined : "history-type-indicator"}
+                    className="history-type-indicator"
+                    transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="history-split">
+          <aside className="history-subjects" aria-label="Daftar mata kuliah">
+            {loading && !items.length ? (
+              <p className="history-muted">Memuat…</p>
+            ) : subjects.length === 0 ? (
+              <p className="history-muted">Belum ada mata kuliah.</p>
+            ) : (
+              <ul className="history-subject-list">
+                {subjects.map((subject) => {
+                  const isSelected = subject === activeSubject;
+                  return (
+                    <li key={subject}>
+                      <button
+                        type="button"
+                        className={`history-subject-button${isSelected ? " selected" : ""}`}
+                        aria-current={isSelected ? "true" : undefined}
+                        onClick={() => setSelectedSubject(subject)}
+                      >
+                        {subject}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </aside>
+
+          <div className="history-divider" aria-hidden="true" />
+
+          <div className="history-results" role="tabpanel">
+            {error && (
+              <div className="history-state">
+                <p className="error" role="alert">
+                  {error}{" "}
+                  <MotionButton className="text-button" type="button" onClick={() => void load()}>
+                    Coba lagi
+                  </MotionButton>
+                </p>
+              </div>
+            )}
+
+            {!items.length && loading ? (
+              <div className="history-state">
+                <HistorySkeleton rows={3} />
+              </div>
+            ) : visibleExams.length === 0 && !error ? (
+              <div className="history-empty-state">
+                <p className="history-empty-title">Belum ada riwayat {activeType}</p>
+                <p className="history-muted">
+                  Ujian yang sudah selesai dikerjakan akan muncul di sini.
+                </p>
+              </div>
+            ) : (
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.ul
+                  key={`${activeType}-${activeSubject ?? "none"}`}
+                  className="history-list"
+                  initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  {visibleExams.map((entry) => (
+                    <li key={entry.studentId}>
+                      <div className="history-main">
+                        <strong>{entry.exam.title}</strong>
+                        <span>
+                          {new Date(entry.submittedAt || entry.joinedAt).toLocaleDateString(
+                            "id-ID",
+                            {
+                              day: "numeric",
+                              month: "long",
+                              year: "numeric",
+                            }
+                          )}
+                        </span>
+                      </div>
+                      <div className="history-meta">
+                        {entry.score !== null ? (
+                          <strong className="history-score">Nilai {entry.score}</strong>
+                        ) : (
+                          <span>
+                            {entry.pendingManualCount ? "Menunggu nilai" : "Selesai"}
+                          </span>
+                        )}
+                        {entry.canReview && (
+                          <Link
+                            className="text-button"
+                            href={`/exam/review/${encodeURIComponent(entry.studentId)}`}
+                          >
+                            Review jawaban
+                          </Link>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </motion.ul>
+              </AnimatePresence>
+            )}
+
+            {cursor && (
+              <div className="history-more">
+                <MotionButton
+                  className="secondary-button"
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void load(cursor)}
+                >
+                  {loading ? "Memuat…" : "Muat lebih banyak"}
+                </MotionButton>
+              </div>
+            )}
+          </div>
         </div>
       </div>
-
-      {error && (
-        <p className="error" role="alert">
-          {error}{" "}
-          <MotionButton className="text-button" type="button" onClick={() => void load()}>
-            Coba lagi
-          </MotionButton>
-        </p>
-      )}
-
-      {!items.length && loading ? (
-        <HistorySkeleton rows={2} />
-      ) : !items.length && !error ? (
-        <p className="empty">Belum ada riwayat ujian di browser ini.</p>
-      ) : (
-        <ul className="history-list">
-          {items.map((entry, index) => (
-            <motion.li
-              key={entry.studentId}
-              initial={reduceMotion ? false : { opacity: 0.75, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{
-                duration: reduceMotion ? 0 : 0.22,
-                delay: reduceMotion ? 0 : Math.min(index, 4) * 0.04,
-              }}
-            >
-              <div className="history-main">
-                <strong>{entry.exam.title}</strong>
-                <span>
-                  {entry.studentName}
-                  {entry.exam.className ? ` · ${entry.exam.className}` : ""}
-                </span>
-                <span>
-                  {new Date(entry.submittedAt || entry.joinedAt).toLocaleDateString("id-ID", {
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric",
-                  })}
-                </span>
-              </div>
-              <div className="history-meta">
-                <span className="status-text">
-                  {entry.isLocked ? "Terkunci sementara" : status[entry.status] || entry.status}
-                </span>
-                {entry.score !== null && <strong>Nilai {entry.score}</strong>}
-                {!!entry.pendingManualCount && <span>Menunggu penilaian guru</span>}
-              </div>
-              <div className="history-actions">
-                {entry.canResume && (
-                  <MotionButton
-                    className="text-button"
-                    disabled={!!busyId}
-                    onClick={() => void resume(entry)}
-                  >
-                    {busyId === entry.studentId ? "Menyiapkan…" : "Lanjutkan"}
-                  </MotionButton>
-                )}
-                {entry.canReview && (
-                  <Link
-                    className="text-button"
-                    href={`/exam/review/${encodeURIComponent(entry.studentId)}`}
-                  >
-                    Review jawaban
-                  </Link>
-                )}
-              </div>
-            </motion.li>
-          ))}
-        </ul>
-      )}
-
-      {cursor && (
-        <MotionButton
-          className="secondary-button more-button"
-          type="button"
-          disabled={loading}
-          onClick={() => void load(cursor)}
-        >
-          {loading ? "Memuat…" : "Muat lebih banyak"}
-        </MotionButton>
-      )}
     </motion.section>
   );
 }
