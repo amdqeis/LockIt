@@ -2,7 +2,6 @@
 
 import { Extension, Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import Underline from "@tiptap/extension-underline";
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps } from "@tiptap/react";
 import { useEffect, useRef, useState } from "react";
 import type { MathfieldElement } from "mathlive";
@@ -251,7 +250,6 @@ export default function EquationEditor({
       StarterKit.configure({
         undoRedo: false,
       }),
-      Underline,
       History,
       Equation,
       EquationBlock,

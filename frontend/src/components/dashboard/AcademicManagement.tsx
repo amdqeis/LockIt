@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { staffApi, staffSend } from "@/lib/staff-api";
 import { queryCache } from "@/lib/data-cache";
 import { Dialog } from "@/components/Dialog";
@@ -44,8 +44,25 @@ type Props = {
   teacherRole?: "ADMIN" | "TEACHER";
 };
 
+function subjectNameDistance(left: string, right: string) {
+  const previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row += 1) {
+    const current = [row];
+    for (let column = 1; column <= right.length; column += 1) {
+      current[column] = Math.min(
+        current[column - 1] + 1,
+        previous[column] + 1,
+        previous[column - 1] + (left[row - 1] === right[column - 1] ? 0 : 1),
+      );
+    }
+    for (let column = 0; column <= right.length; column += 1) previous[column] = current[column];
+  }
+  return previous[right.length];
+}
+
 export function AcademicManagement({ teacherRole }: Props = {}) {
   void teacherRole;
+  const reduceMotion = useReducedMotion();
   const [gradeLevels, setGradeLevels] = useState<GradeLevel[]>([]);
   const { selectedGradeId, selectedClassroomId, setSelectedGradeId, setSelectedClassroomId } = useHierarchyNavigation();
   const selectedGradeRef = useRef(selectedGradeId);
@@ -144,6 +161,16 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
   const selectedGrade = gradeLevels.find(g => g.id === selectedGradeId);
   const selectedClassroom = classrooms.find(c => c.id === selectedClassroomId);
   const gradeContentLoading = !!selectedGradeId && loadedGradeId !== selectedGradeId;
+  const activeSubjects = subjects.filter(subject => !subject.isArchived);
+  const normalizedSubjectInput = subjectNameInput.trim().replace(/\s+/g, " ").toLowerCase();
+  const existingSubjectMatch = activeSubjects.find(subject => subject.normalizedName === normalizedSubjectInput);
+  const similarSubjectMatch = normalizedSubjectInput.length >= 6
+    ? activeSubjects.find(subject => {
+      const normalizedName = subject.normalizedName;
+      const threshold = Math.min(normalizedSubjectInput.length, normalizedName.length) >= 9 ? 2 : 1;
+      return normalizedSubjectInput !== normalizedName && subjectNameDistance(normalizedSubjectInput, normalizedName) <= threshold;
+    })
+    : undefined;
 
   // Grade CRUD
   async function handleSaveGrade(e: React.FormEvent) {
@@ -211,6 +238,10 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
     e.preventDefault();
     const name = subjectNameInput.trim();
     if (!name || !selectedGradeId || subjectBusy) return;
+    if (!editingSubject && existingSubjectMatch) {
+      setSubjectError(`Mata pelajaran "${existingSubjectMatch.name}" sudah tersedia di tingkat ini.`);
+      return;
+    }
     setSubjectBusy(true);
     setSubjectError("");
     try {
@@ -273,15 +304,6 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
 
   return (
     <div className="academic-management">
-      <div className="academic-header">
-        <div>
-          <h2>Kelas & Mata Pelajaran</h2>
-          <p className="academic-desc">
-            Kelola master tingkat, kelas, dan mata pelajaran sebagai acuan ujian dan bank soal.
-          </p>
-        </div>
-      </div>
-
       <ErrorText error={error} />
       <HierarchyBreadcrumb grade={selectedGrade?.name} classroom={selectedClassroom?.name} onRoot={() => setSelectedGradeId(null)} onGrade={() => setSelectedClassroomId(null)} />
       {successNotice && (
@@ -326,31 +348,23 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
           )}
         </div>
       ) : (
-        /* TAHAP 2: HEADER BANNER KELAS & MAPEL DI TINGKAT TERPILIH */
-        <div className="class-detail-banner" style={{ marginTop: "10px" }}>
+        <div className="class-detail-heading">
           <div className="class-detail-info">
             <h3>Tingkat {selectedGrade?.name}</h3>
-            <p>Kelola kelas dan mata pelajaran terdaftar pada tingkat ini.</p>
           </div>
-          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-            <MotionButton
-              className="staff-secondary"
-              onClick={() => {
-                setEditingGrade(selectedGrade || null);
-                setGradeNameInput(selectedGrade?.name || "");
-                setGradeModalOpen(true);
-              }}
-              title="Ubah nama tingkat"
-            >
-              <Icon name="pencil" size={13} /> Ubah Nama Tingkat
-            </MotionButton>
-            <MotionButton
-              className="staff-secondary"
-              onClick={() => setSelectedGradeId("")}
-            >
-              ← Kembali ke Pilihan Tingkat
-            </MotionButton>
-          </div>
+          <MotionButton
+            type="button"
+            className="class-detail-edit"
+            aria-label={`Ubah nama Tingkat ${selectedGrade?.name || ""}`}
+            onClick={() => {
+              setEditingGrade(selectedGrade || null);
+              setGradeNameInput(selectedGrade?.name || "");
+              setGradeModalOpen(true);
+            }}
+            title="Ubah nama tingkat"
+          >
+            <Icon name="pencil" size={16} />
+          </MotionButton>
         </div>
       )}
 
@@ -384,7 +398,37 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
             <MotionButton className="staff-primary" onClick={handleOpenCreateClassroom}><Icon name="plus" size={14} /> Tambah Kelas</MotionButton></div>
           </div>
           <div className="drilldown-grid">
-            {classrooms.map((c, index) => <HierarchyCard key={c.id} index={index} name={c.name} count={`${c._count?.exams ?? 0} ujian`} detail={c.isArchived ? "Kelas diarsipkan" : "Kelola kelas dan mapel"} onClick={() => setSelectedClassroomId(c.id)} />)}
+            {classrooms.map((classroom, index) => {
+              const themes = ["drilldown-theme-purple", "drilldown-theme-blue", "drilldown-theme-coral", "drilldown-theme-magenta"];
+              return (
+                <div key={classroom.id} className={`classroom-drilldown-card ${themes[index % themes.length]}`}>
+                  <motion.button
+                    type="button"
+                    className="classroom-drilldown-main"
+                    onClick={() => setSelectedClassroomId(classroom.id)}
+                    whileHover={reduceMotion ? undefined : { y: -2 }}
+                    whileTap={reduceMotion ? undefined : { scale: 0.99 }}
+                  >
+                    <span className="classroom-drilldown-name">{classroom.name}</span>
+                    <span className="classroom-drilldown-subjects">
+                      <strong>{activeSubjects.length}</strong>
+                      <span>mata pelajaran<small>di tingkat ini</small></span>
+                    </span>
+                  </motion.button>
+                  {!classroom.isArchived && (
+                    <MotionButton
+                      type="button"
+                      className="classroom-drilldown-add"
+                      aria-label={`Tambah mata pelajaran untuk tingkat ${selectedGrade.name}`}
+                      data-tooltip="Tambah Mapel"
+                      onClick={handleOpenCreateSubject}
+                    >
+                      <Icon name="plus" size={16} />
+                    </MotionButton>
+                  )}
+                </div>
+              );
+            })}
           </div>
           {!classrooms.length && <p className="staff-empty">Belum ada kelas pada tingkat ini. Tambahkan kelas untuk melanjutkan.</p>}
         </section>
@@ -624,6 +668,7 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
       {/* Subject Dialog (Popup modal for Create and Edit) */}
       <Dialog
         open={subjectModalOpen}
+        className="subject-editor-dialog"
         onClose={() => {
           if (!subjectBusy) {
             setSubjectModalOpen(false);
@@ -634,52 +679,86 @@ export function AcademicManagement({ teacherRole }: Props = {}) {
         }}
         title={editingSubject ? "Ubah Mata Pelajaran" : `Tambah Mata Pelajaran — ${selectedGrade?.name || ""}`}
       >
-        <form onSubmit={handleSaveSubject} className="academic-modal-form">
-          <label htmlFor="subject-name-field">
-            Nama mata pelajaran untuk {selectedGrade?.name || "tingkat ini"}
-          </label>
-          <input
-            id="subject-name-field"
-            type="text"
-            className="staff-input"
-            placeholder="Contoh: Matematika, Fisika, Bahasa Indonesia"
-            value={subjectNameInput}
-            onChange={(e) => {
-              setSubjectNameInput(e.target.value);
-              setSubjectError("");
-            }}
-            required
-            autoFocus
-            maxLength={100}
-            disabled={subjectBusy}
-            aria-describedby={subjectError ? "subject-modal-error" : undefined}
-          />
-          {subjectError && (
-            <p id="subject-modal-error" className="staff-error" role="alert">
-              {subjectError}
-            </p>
+        <form onSubmit={handleSaveSubject} className={`academic-modal-form subject-modal-form${editingSubject ? " is-editing" : ""}`}>
+          {!editingSubject && (
+            <section className="subject-existing-list" aria-label={`Mata pelajaran tersedia di ${selectedGrade?.name || "tingkat ini"}`}>
+              <strong>Sudah tersedia di tingkat ini</strong>
+              {activeSubjects.length ? (
+                <ul>
+                  {activeSubjects.map(subject => <li key={subject.id}>{subject.name}</li>)}
+                </ul>
+              ) : (
+                <p>Belum ada mata pelajaran.</p>
+              )}
+            </section>
           )}
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="staff-secondary"
-              disabled={subjectBusy}
-              onClick={() => {
-                setSubjectModalOpen(false);
-                setSubjectNameInput("");
-                setEditingSubject(null);
+          <div className="subject-new-fields">
+            <label htmlFor="subject-name-field">
+              Nama mata pelajaran untuk {selectedGrade?.name || "tingkat ini"}
+            </label>
+            <input
+              id="subject-name-field"
+              type="text"
+              className="staff-input"
+              placeholder="Contoh: Matematika, Fisika, Bahasa Indonesia"
+              value={subjectNameInput}
+              onChange={(e) => {
+                setSubjectNameInput(e.target.value);
                 setSubjectError("");
               }}
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              className="staff-primary"
-              disabled={subjectBusy || !subjectNameInput.trim()}
-            >
-              {subjectBusy ? "Menyimpan..." : editingSubject ? "Simpan Perubahan" : "Tambah mata pelajaran"}
-            </button>
+              list={!editingSubject ? `subject-suggestions-${selectedGradeId || "none"}` : undefined}
+              required
+              autoFocus
+              maxLength={100}
+              disabled={subjectBusy}
+              aria-describedby={[
+                subjectError ? "subject-modal-error" : "",
+                !editingSubject && existingSubjectMatch ? "subject-modal-duplicate" : "",
+                !editingSubject && !existingSubjectMatch && similarSubjectMatch ? "subject-modal-similar" : "",
+              ].filter(Boolean).join(" ") || undefined}
+            />
+            {!editingSubject && (
+              <datalist id={`subject-suggestions-${selectedGradeId || "none"}`}>
+                {activeSubjects.map(subject => <option key={subject.id} value={subject.name} />)}
+              </datalist>
+            )}
+            {!editingSubject && existingSubjectMatch && (
+              <p id="subject-modal-duplicate" className="subject-name-hint is-duplicate" role="status">
+                “{existingSubjectMatch.name}” sudah terdaftar. Pilih nama lain.
+              </p>
+            )}
+            {!editingSubject && !existingSubjectMatch && similarSubjectMatch && (
+              <p id="subject-modal-similar" className="subject-name-hint" role="status">
+                Nama ini mirip dengan “{similarSubjectMatch.name}”. Periksa ejaannya sebelum menyimpan.
+              </p>
+            )}
+            {subjectError && (
+              <p id="subject-modal-error" className="staff-error" role="alert">
+                {subjectError}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="staff-secondary"
+                disabled={subjectBusy}
+                onClick={() => {
+                  setSubjectModalOpen(false);
+                  setSubjectNameInput("");
+                  setEditingSubject(null);
+                  setSubjectError("");
+                }}
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="staff-primary"
+                disabled={subjectBusy || !subjectNameInput.trim() || (!editingSubject && !!existingSubjectMatch)}
+              >
+                {subjectBusy ? "Menyimpan..." : editingSubject ? "Simpan Perubahan" : "Tambah mata pelajaran"}
+              </button>
+            </div>
           </div>
         </form>
       </Dialog>

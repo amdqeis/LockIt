@@ -1,3 +1,4 @@
+const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
 const executablePath = process.env.CHROMIUM_PATH || "/usr/bin/chromium";
 
@@ -10,6 +11,12 @@ async function run() {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/auth/me") {
       return route.fulfill({ json: { success: true, data: { id: "t1", fullName: "Admin Guru", role: "ADMIN" } } });
+    }
+    if (url.pathname === "/api/academic/grade-levels") {
+      return route.fulfill({ json: { success: true, data: [{ id: "g-1", name: "XII" }] } });
+    }
+    if (url.pathname === "/api/academic/classrooms") {
+      return route.fulfill({ json: { success: true, data: [{ id: "c-1", name: "XII-Aljabar", gradeLevelId: "g-1" }] } });
     }
     if (url.pathname === "/api/dashboard/results/facets") {
       return route.fulfill({ json: { success: true, data: { subject: ["Matematika"], className: ["XII-Aljabar"], period: ["2026/2027 · ganjil"], category: ["Quiz"] } } });
@@ -86,23 +93,23 @@ async function run() {
   });
 
   await page.goto("http://localhost:3000/dashboard/hasil");
+  await page.getByRole("button", { name: /^Tingkat XII/ }).click();
   await page.waitForSelector(".class-box-card");
 
   const content = await page.content();
-  console.log("Box card visible for XII-Aljabar:", content.includes("XII-Aljabar"));
-  console.log("Has Filter Tingkat:", content.includes("Filter Tingkat"));
+  assert.ok(content.includes("XII-Aljabar"));
 
   // Click card
   await page.click(".class-box-card");
-  await page.waitForSelector(".class-detail-banner");
+  await page.getByRole("heading", { name: "Hasil Kelas XII-Aljabar" }).waitFor();
 
   const detailContent = await page.content();
-  console.log("Detail view has Quiz 1:", detailContent.includes("Quiz 1"));
-  console.log("Detail view has Ahmad Key:", detailContent.includes("Ahmad Key"));
-  console.log("Detail view has score 100:", detailContent.includes("100"));
+  assert.ok(detailContent.includes("Quiz 1"));
+  await page.getByText("Ahmad Key", { exact: true }).waitFor();
+  assert.ok((await page.content()).includes("100"));
 
   // Click back button
-  await page.click("button:has-text(\"Kembali ke Semua Kelas\")");
+  await page.getByRole("button", { name: /Kembali ke Daftar Kelas/ }).click();
   await page.waitForSelector(".class-box-card");
   console.log("Returned to class box grid successfully!");
 

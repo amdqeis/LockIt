@@ -236,3 +236,28 @@
 - Keputusan: Kartu memakai score dari grading backend dengan rincian poin; nilai yang menunggu koreksi manual diberi label sementara tanpa predikat huruf. Rata-rata dilabeli sesuai halaman/pencarian yang dimuat.
 - Alasan: Jumlah soal terisi tidak menunjukkan kebenaran jawaban, bobot, atau nilai parsial; API yang sama sudah menghitungnya sesuai penugasan soal siswa.
 - Ditolak: Menghitung nilai dari progres pengerjaan, mengasumsikan nilai hilang sebagai nol, atau menyebut rata-rata halaman sebagai rata-rata seluruh ujian.
+
+### 2026-12-14 — Gunakan underline bawaan StarterKit
+- Keputusan: Hapus import dan registrasi `@tiptap/extension-underline` terpisah dari EquationEditor; gunakan underline yang sudah disediakan StarterKit.
+- Alasan: Paket ekstensi terpisah tidak ada di manifest, sementara StarterKit versi terpasang sudah mendaftarkan underline secara bawaan. Ini memperbaiki build tanpa menambah dependency dan tetap mempertahankan fitur format garis bawah.
+- Ditolak: Menambah dependency hanya untuk extension yang sudah termasuk di StarterKit.
+
+### 2026-12-14 — Ringkasan mata pelajaran pada kartu kelas
+- Keputusan: Kartu kelas menampilkan nama kelas lebih besar, jumlah mata pelajaran aktif yang tersedia untuk tingkat tersebut, jumlah ujian, dan tombol Tambah mapel yang membuka formulir tingkat terkait.
+- Alasan: Mata pelajaran dimiliki tingkat dan dipakai bersama oleh kelas-kelas di tingkat itu; menampilkan jumlah khusus per kelas akan memberi kesan relasi data yang tidak ada.
+- Ditolak: Menghitung mata pelajaran sebagai milik kelas atau menghapus jumlah ujian dari ringkasan kartu.
+
+### 2026-12-14 — Shortcut mapel dan daftar yang sudah tersedia
+- Keputusan: Hilangkan jumlah ujian dari kartu kelas, pindahkan tombol Tambah Mapel ke sisi kanan tengah, dan tampilkan nama mata pelajaran aktif pada formulir tambah.
+- Alasan: Kartu fokus pada tingkat dan mata pelajaran; daftar yang sudah ada membantu guru mengenali mata pelajaran yang belum terdaftar sebelum menambah.
+- Ditolak: Mempertahankan jumlah ujian dan menempatkan shortcut di bagian bawah kartu; membuka formulir tanpa ringkasan mata pelajaran yang sudah terdaftar.
+
+### 2026-12-14 — Form mata pelajaran dua kolom dan autocomplete
+- Keputusan: Tampilkan daftar vertikal mapel di kolom kiri dan form tambah di kanan; gunakan datalist untuk saran, blok nama aktif yang sama, dan beri peringatan untuk nama yang sangat mirip.
+- Alasan: Saran dari data tingkat yang sama membantu mengurangi typo dan duplikasi tanpa menambah dependency atau menebak katalog mapel baru.
+- Ditolak: Menampilkan mapel sebagai chip tanpa susunan daftar dan mengandalkan error konflik server setelah submit.
+
+### 2026-12-14 — Pembagi nilai mengikuti paket soal peserta
+- Keputusan: Rekap, CSV, dan riwayat menghitung nilai dari penugasan yang tersimpan. Peserta lama tanpa penugasan tetap memakai soal ujian. Excel menahan nilai yang belum final seperti CSV per ujian.
+- Alasan: Peserta bisa menerima lima dari sepuluh soal kandidat; hanya poin maksimum dari lima soal itu yang berlaku, termasuk soal yang dibiarkan kosong.
+- Ditolak: Memakai bobot seluruh kandidat atau menebak paket dari jawaban yang tersimpan karena soal kosong akan hilang dari pembagi.

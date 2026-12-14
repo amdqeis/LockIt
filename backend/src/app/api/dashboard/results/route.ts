@@ -6,6 +6,7 @@ import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, safeErrorMessage, successResponse } from "@/lib/response";
 import { calculateScore } from "@/services/score-calculation";
+import { applyAssignmentToQuestions, parseStudentAssignment } from "@/lib/student-assignment";
 import { groupedResultRows, resultsHeader, serializeCsv } from "./csv";
 
 const querySchema = z.object({
@@ -67,12 +68,23 @@ export async function GET(req: NextRequest) {
       where: { ...studentWhere, ...(nisns ? { nisn: { in: nisns } } : {}) },
       orderBy: [{ submittedAt: "desc" }, { id: "desc" }],
       ...(mode === "list" && !allForExport ? { skip, take: limit } : {}),
-      select: { id: true, examId: true, name: true, nisn: true, status: true, submittedAt: true, violationCount: true, answers: { select: { questionId: true, selectedOption: true, isCorrect: true } } },
+      select: { id: true, examId: true, name: true, nisn: true, status: true, submittedAt: true, violationCount: true, assignedQuestions: true, answers: { select: { questionId: true, selectedOption: true, isCorrect: true } } },
     });
     const pageExamIds = [...new Set(students.map(student => student.examId))];
     const questions = await prisma.question.findMany({ where: { examId: { in: pageExamIds } }, select: { id: true, examId: true, type: true, points: true, correctAnswer: true, options: true } });
     const byExam = new Map(exams.map(exam => [exam.id, exam]));
-    const attempts = students.map(student => ({ exam: byExam.get(student.examId)!, student: { studentId: student.id, name: student.name, nisn: student.nisn, status: student.status, submittedAt: student.submittedAt, violationCount: student.violationCount, ...calculateScore(questions.filter(question => question.examId === student.examId), student.answers) } }));
+    const attempts = students.map(student => {
+      const examQuestions = questions.filter(question => question.examId === student.examId);
+      const assigned = applyAssignmentToQuestions(examQuestions, parseStudentAssignment(student.assignedQuestions));
+      return {
+        exam: byExam.get(student.examId)!,
+        student: {
+          studentId: student.id, name: student.name, nisn: student.nisn, status: student.status,
+          submittedAt: student.submittedAt, violationCount: student.violationCount,
+          ...calculateScore(assigned, student.answers),
+        },
+      };
+    });
     const matrixStudents = nisns?.map(nisn => {
       const entries = attempts.filter(attempt => attempt.student.nisn === nisn);
       return { nisn, name: entries[0]?.student.name || "", scores: Object.fromEntries(entries.map(entry => [entry.exam.id, { finalScore: entry.student.finalScore, pendingManualCount: entry.student.pendingManualCount }])) };

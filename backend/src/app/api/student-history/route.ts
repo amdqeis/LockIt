@@ -6,6 +6,7 @@ import { AppError } from "@/lib/errors";
 import { errorResponse, successResponse } from "@/lib/response";
 import { associateStudentWithBrowser, findBrowserIdentity } from "@/lib/browser-identity";
 import { canResumeStudent } from "@/lib/proctoring-events";
+import { applyAssignmentToQuestions, parseStudentAssignment } from "@/lib/student-assignment";
 
 const PAGE_SIZE = 20;
 
@@ -89,7 +90,8 @@ export async function GET(req: NextRequest) {
       let score: number | null = null;
       let pendingManualCount = 0;
       if (student.status === "submitted" && showScoreToStudent) {
-        const calculated = calculateScore(student.exam.questions, student.answers);
+        const assigned = applyAssignmentToQuestions(student.exam.questions, parseStudentAssignment(student.assignedQuestions));
+        const calculated = calculateScore(assigned, student.answers);
         score = calculated.finalScore;
         pendingManualCount = calculated.pendingManualCount;
       }

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
 import { calculateScore } from "@/services/score-calculation";
+import { applyAssignmentToQuestions, parseStudentAssignment } from "@/lib/student-assignment";
 
 export async function GET(req: NextRequest) {
   try {
@@ -92,6 +93,7 @@ export async function GET(req: NextRequest) {
         nisn: true,
         submittedAt: true,
         violationCount: true,
+        assignedQuestions: true,
         answers: {
           select: {
             questionId: true,
@@ -113,7 +115,8 @@ export async function GET(req: NextRequest) {
 
     for (const student of students) {
       const examQuestions = questions.filter((q) => q.examId === student.examId);
-      const score = calculateScore(examQuestions, student.answers);
+      const assigned = applyAssignmentToQuestions(examQuestions, parseStudentAssignment(student.assignedQuestions));
+      const score = calculateScore(assigned, student.answers);
       if (!scoresByExam.has(student.examId)) scoresByExam.set(student.examId, []);
       scoresByExam.get(student.examId)!.push(score.finalScore);
       if (score.pendingManualCount > 0) {

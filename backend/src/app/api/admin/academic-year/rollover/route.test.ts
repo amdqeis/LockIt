@@ -15,6 +15,11 @@ let lastUpdateArgs: UpdateManyArgs | null = null;
 let shouldFailDb = false;
 
 const fakePrisma = {
+  teacher: {
+    findUnique: async ({ where: { id } }: { where: { id: string } }) => ({
+      id, isActive: true, role: id.startsWith("admin-") ? "ADMIN" : "TEACHER",
+    }),
+  },
   exam: {
     updateMany: async (args: UpdateManyArgs) => {
       if (shouldFailDb) {

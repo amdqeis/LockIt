@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
-import { autoGradeExam, getExamResults } from "@/services/grading";
+import { getExamResults } from "@/services/grading";
 import { errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
 
@@ -116,13 +116,14 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
     // 4. Data Rows
     students.forEach((s, idx) => {
+      const hasFinalScore = s.status === "submitted" && s.pendingManualCount === 0;
       const row = sheet.addRow([
         idx + 1,
         s.name,
         s.nisn,
-        s.finalScore,
+        hasFinalScore ? s.finalScore : null,
         s.violationCount,
-        s.status === "submitted" ? "Selesai" : "Belum Submit",
+        s.status !== "submitted" ? "Belum Submit" : hasFinalScore ? "Selesai" : "Menunggu penilaian",
         s.submittedAt ? s.submittedAt.toLocaleString("id-ID") : "-",
         s.pendingManualCount,
       ]);
@@ -139,11 +140,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
       // Highlight score cell
       const scoreCell = row.getCell(4);
-      scoreCell.font = { bold: true };
-      if (s.finalScore >= 70) {
-        scoreCell.font = { bold: true, color: { argb: "FF166534" } }; // Green
-      } else {
-        scoreCell.font = { bold: true, color: { argb: "FF991B1B" } }; // Red
+      if (hasFinalScore) {
+        scoreCell.font = { bold: true, color: { argb: s.finalScore >= (exam.passingScore ?? 70) ? "FF166534" : "FF991B1B" } };
       }
 
       // Highlight violation if > 0

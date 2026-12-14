@@ -84,10 +84,7 @@ export function Dashboard() {
   const navRef = useRef<HTMLElement>(null); const menuRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState(""); const [navOpen, setNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [pull, setPull] = useState({ section: "", progress: 0 });
-  const pullProgress = pull.section === section ? pull.progress : 0;
   const visible = menus.filter(m => (m.id !== "guru" && m.id !== "backup") || teacher?.role === "ADMIN");
-  const next = visible[visible.findIndex(m => m.id === section) + 1];
   useEffect(() => { let live = true; staffApi<Teacher>("/api/auth/me").then(t => { if (live) setTeacher(t); }).catch(e => { if (!live) return; if (e.status === 401) router.replace("/login"); else setAuthError(message(e)); }); return () => { live = false; }; }, [router]);
   useEffect(() => {
     if (!navOpen) return;
@@ -103,43 +100,6 @@ export function Dashboard() {
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("keydown", onKey); trigger?.focus(); };
   }, [navOpen]);
-  useEffect(() => {
-    if (!teacher || !next || navOpen) return;
-    const wheelThreshold = 450; const touchThreshold = 200; const wheelMinimumMs = 650;
-    let amount = 0; let last = 0; let first = 0; let startY: number | null = null;
-    let resetTimer: number | undefined; let advanceTimer: number | undefined;
-    const showProgress = (progress: number) => setPull({ section, progress: Math.max(0, Math.min(1, progress)) });
-    const reset = () => { amount = 0; first = 0; showProgress(0); };
-    const canAdvance = (target: EventTarget | null) => {
-      if (document.querySelector("dialog[open]") || document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) return false;
-      const element = target instanceof Element ? target : null;
-      if (element?.closest("button, a, input, textarea, select, [contenteditable=true]")) return false;
-      for (let node = element; node && node !== document.body; node = node.parentElement) {
-        const style = getComputedStyle(node);
-        if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) return false;
-      }
-      const root = document.scrollingElement;
-      return !!root && root.scrollHeight > window.innerHeight + 10 && root.scrollTop + window.innerHeight >= root.scrollHeight - 200;
-    };
-    const advance = () => { reset(); router.push(next.path); };
-    const wheel = (event: WheelEvent) => {
-      if (advanceTimer !== undefined) return;
-      if (event.deltaY <= 0 || !canAdvance(event.target)) { window.clearTimeout(resetTimer); reset(); return; }
-      const now = Date.now();
-      if (now - last > 800) { amount = 0; first = now; }
-      amount += Math.min(event.deltaY, 80); last = now;
-      const ready = amount >= wheelThreshold && now - first >= wheelMinimumMs;
-      showProgress(ready ? 1 : Math.min(.96, amount / wheelThreshold)); window.clearTimeout(resetTimer);
-      if (ready) { advanceTimer = window.setTimeout(() => { advanceTimer = undefined; if (canAdvance(event.target)) advance(); else reset(); }, reduce ? 0 : 180); }
-      else resetTimer = window.setTimeout(reset, 800);
-    };
-    const touchStart = (event: TouchEvent) => { window.clearTimeout(resetTimer); startY = canAdvance(event.target) ? event.touches[0]?.clientY ?? null : null; if (startY !== null) showProgress(0); };
-    const touchMove = (event: TouchEvent) => { if (startY !== null) showProgress((startY - (event.touches[0]?.clientY ?? startY)) / touchThreshold); };
-    const touchEnd = (event: TouchEvent) => { if (startY !== null && startY - (event.changedTouches[0]?.clientY ?? startY) >= touchThreshold && canAdvance(event.target)) advance(); else reset(); startY = null; };
-    const touchCancel = () => { startY = null; reset(); };
-    window.addEventListener("wheel", wheel, { passive: true }); window.addEventListener("touchstart", touchStart, { passive: true }); window.addEventListener("touchmove", touchMove, { passive: true }); window.addEventListener("touchend", touchEnd, { passive: true }); window.addEventListener("touchcancel", touchCancel, { passive: true });
-    return () => { window.clearTimeout(resetTimer); window.clearTimeout(advanceTimer); window.removeEventListener("wheel", wheel); window.removeEventListener("touchstart", touchStart); window.removeEventListener("touchmove", touchMove); window.removeEventListener("touchend", touchEnd); window.removeEventListener("touchcancel", touchCancel); };
-  }, [teacher, next, navOpen, router, section, reduce]);
   async function logout() { try { queryCache.clear(); await staffSend("/api/auth/logout", "POST"); router.replace("/login"); } catch (e) { setError(message(e)); } }
   useEffect(() => {
     if (!teacher) return;
@@ -156,7 +116,7 @@ export function Dashboard() {
     </aside>
     <main className="staff-main"><header className="staff-header"><div><MotionButton ref={menuRef} aria-expanded={navOpen} className="staff-menu" aria-label="Buka navigasi" onClick={() => setNavOpen(true)}><Icon name="menu" /></MotionButton>{section === "overview" && <span className="overview-eyebrow">RUANG KERJA GURU</span>}<h1>{section === "overview" ? <>Selamat datang, <em>{teacher.fullName.split(" ")[0]}.</em></> : current.label}</h1><p>{section === "overview" ? "Pantau ujian dan pekerjaan Anda dalam satu tempat." : "Kelola kegiatan ujian Anda."}</p></div><DashboardTools teacher={teacher} menus={visible} onTeacher={setTeacher} onLogout={() => void logout()} profileOpen={profileOpen} closeProfile={() => setProfileOpen(false)}/></header>
       <motion.div className="staff-content" key={section} initial={reduce ? false : pageVariants.initial} animate={pageVariants.animate} exit={reduce ? undefined : pageVariants.exit} transition={{ duration: reduce ? 0 : motionTokens.duration.normal, ease: motionTokens.ease }}>
-        <ErrorText error={error} />{section === "overview" ? <Overview /> : section === "ujian" ? <Exams teacherRole={teacher.role} /> : section === "bank-soal" ? <Banks teacherId={teacher.id} /> : section === "kelas-mapel" ? <AcademicManagement teacherRole={teacher.role} /> : section === "monitoring" ? <Monitoring /> : section === "hasil" ? <Results /> : section === "guru" ? (teacher.role === "ADMIN" ? <Teachers /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : section === "backup" ? (teacher.role === "ADMIN" ? <BackupRestore /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : null}{next && <div className="dashboard-next-section"><div className="dashboard-pull-control"><svg className="dashboard-pull-ring" viewBox="0 0 48 48" role="progressbar" aria-label={`Progres menuju ${next.label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pullProgress * 100)}><circle cx="24" cy="24" r="21" className="dashboard-pull-ring-track"/><motion.circle cx="24" cy="24" r="21" className="dashboard-pull-ring-fill" initial={false} animate={{ pathLength: pullProgress }} transition={{ duration: reduce ? 0 : .14, ease: "easeOut" }}/></svg><MotionLink className="dashboard-pull-link" href={next.path} aria-label={`Buka ${next.label}`} whileTap={reduce ? undefined : { scale: .94 }} {...getPrefetchProps(next.path, router)}><motion.span initial={false} animate={{ scale: reduce ? 1 : 1 + pullProgress * .3 }} transition={{ duration: reduce ? 0 : .14 }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></motion.span></MotionLink></div><span className="dashboard-pull-label">{pullProgress >= 1 ? "Siap berpindah" : pullProgress > 0 ? "Terus tarik untuk berpindah" : "Tarik lagi untuk berpindah"}</span></div>}
+        <ErrorText error={error} />{section === "overview" ? <Overview /> : section === "ujian" ? <Exams teacherRole={teacher.role} /> : section === "bank-soal" ? <Banks teacherId={teacher.id} /> : section === "kelas-mapel" ? <AcademicManagement teacherRole={teacher.role} /> : section === "monitoring" ? <Monitoring /> : section === "hasil" ? <Results /> : section === "guru" ? (teacher.role === "ADMIN" ? <Teachers /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : section === "backup" ? (teacher.role === "ADMIN" ? <BackupRestore /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : null}
       </motion.div>
     </main>
   </div>;

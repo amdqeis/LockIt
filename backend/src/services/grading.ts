@@ -217,14 +217,16 @@ export async function getExamResults(examId: string) {
     throw new Error("Ujian tidak ditemukan");
   }
 
-  const scores = studentSummaries.map((s) => s.finalScore);
+  const scores = studentSummaries
+    .filter((s) => s.status === "submitted" && s.pendingManualCount === 0)
+    .map((s) => s.finalScore);
   const totalStudents = studentSummaries.length;
   const submittedStudents = studentSummaries.filter((s) => s.status === "submitted").length;
 
   const averageScore =
-    totalStudents > 0 ? Math.round((scores.reduce((a, b) => a + b, 0) / totalStudents) * 10) / 10 : 0;
-  const minScore = totalStudents > 0 ? Math.min(...scores) : 0;
-  const maxScore = totalStudents > 0 ? Math.max(...scores) : 0;
+    scores.length > 0 ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : 0;
+  const minScore = scores.length > 0 ? Math.min(...scores) : 0;
+  const maxScore = scores.length > 0 ? Math.max(...scores) : 0;
 
   return {
     exam: {

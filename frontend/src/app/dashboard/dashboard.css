@@ -1704,27 +1704,6 @@ math-field::part(menu-toggle) {
   border-radius: 50%;
   flex: none;
 }
-.dashboard-next-section {
-  margin-top: 38px;
-  padding: 18px 0;
-  border-top: 1px solid #e4e4e8;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  color: #62626c;
-  font-size: 11px;
-}
-.dashboard-next-section a {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 650;
-  color: #3c3150;
-}
-.dashboard-next-section a:hover {
-  text-decoration: underline;
-}
 @media (max-width: 900px) {
   .dashboard-search-trigger {
     display: none;
@@ -1753,78 +1732,6 @@ math-field::part(menu-toggle) {
     height: 44px;
   }
   .dashboard-tools { gap: 2px; }
-  .dashboard-next-section {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-}
-.dashboard-pull-hint {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-.dashboard-pull-track {
-  height: 4px;
-  width: min(220px, 60vw);
-  border-radius: 999px;
-  background: #e4e2e9;
-  overflow: hidden;
-}
-.dashboard-pull-track > span {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  background: #8d6eb8;
-  transform-origin: left center;
-}
-.dashboard-next-section {
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 8px;
-  text-align: center;
-}
-.dashboard-pull-control {
-  position: relative;
-  width: 52px;
-  height: 52px;
-  display: grid;
-  place-items: center;
-}
-.dashboard-pull-ring {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-  pointer-events: none;
-  fill: none;
-  stroke-width: 2;
-}
-.dashboard-pull-ring-track {
-  stroke: #e4e2e9;
-}
-.dashboard-pull-ring-fill {
-  stroke: #8d6eb8;
-  stroke-linecap: round;
-}
-.dashboard-next-section .dashboard-pull-link {
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: #f0edf5;
-  color: #625080;
-}
-.dashboard-pull-link > span {
-  display: grid;
-  place-items: center;
-}
-.dashboard-pull-label {
-  font-size: 11px;
-  color: #62626c;
 }
 
 /* Two-column split editor layout for question banks */
@@ -4171,7 +4078,6 @@ math-field::part(menu-toggle) {
   flex-direction: column;
   gap: 18px;
 }
-.academic-header,
 .backup-header {
   display: flex;
   justify-content: space-between;
@@ -4179,24 +4085,17 @@ math-field::part(menu-toggle) {
   gap: 16px;
   flex-wrap: wrap;
 }
-.academic-header h2,
 .backup-header h2 {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.03em;
   margin: 0 0 4px;
 }
-.academic-desc,
 .backup-desc {
   font-size: 11px;
   color: #64636c;
   margin: 0;
   max-width: 64ch;
-}
-.academic-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 .staff-success-notice {
   display: flex;
@@ -4748,6 +4647,33 @@ math-field::part(menu-toggle) {
   font-weight: 650;
   color: #27262c;
 }
+.dialog.subject-editor-dialog {
+  width: min(880px, calc(100vw - 40px));
+  max-width: none;
+}
+.subject-modal-form {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.85fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 18px;
+}
+.subject-modal-form.is-editing { display: flex; }
+.subject-new-fields {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.subject-new-fields .modal-actions { margin-top: auto; }
+.subject-name-hint {
+  margin: -5px 0 0;
+  color: #705313;
+  font-size: 11px;
+}
+.subject-name-hint.is-duplicate { color: #a12b2b; }
+@media (max-width: 680px) {
+  .subject-modal-form:not(.is-editing) { grid-template-columns: minmax(0, 1fr); }
+}
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -5141,7 +5067,7 @@ math-field::part(menu-toggle) {
 @media (max-width: 600px) {
   .staff-segment button, .staff-row-actions button, .staff-row-actions a,
   .academic-item-actions button, .academic-item-actions a, .staff-section-head button,
-  .class-detail-banner button, .hierarchy-export-exam { min-height: 44px; }
+  .class-detail-banner button, .class-detail-edit, .hierarchy-export-exam { min-height: 44px; }
   .staff-row-actions button, .staff-row-actions a, .academic-item-actions button, .academic-item-actions a { display: inline-flex; align-items: center; }
 }
 .drilldown-card {
@@ -5207,6 +5133,159 @@ math-field::part(menu-toggle) {
   align-items: center;
   font-size: 12px;
   font-weight: 600;
+}
+.classroom-drilldown-card {
+  position: relative;
+  min-width: 0;
+  min-height: 172px;
+  padding: 18px;
+  border: 0;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  box-shadow: inset 0 0 22px 5px rgba(255, 255, 255, 0.12), 0 10px 23px rgba(45, 38, 70, 0.13);
+}
+.classroom-drilldown-main {
+  width: calc(100% - 62px);
+  min-height: 130px;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.classroom-drilldown-main:focus-visible,
+.classroom-drilldown-add:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.classroom-drilldown-name {
+  overflow-wrap: anywhere;
+  font-size: clamp(16px, 1.4vw, 19px);
+  line-height: 1.25;
+  font-weight: 700;
+}
+.classroom-drilldown-subjects {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+.classroom-drilldown-subjects > strong {
+  font-size: 32px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+}
+.classroom-drilldown-subjects > span {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.classroom-drilldown-subjects small {
+  font-size: 10px;
+  font-weight: 450;
+  opacity: 0.8;
+}
+.classroom-drilldown-add {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  margin-top: -22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #332a4c;
+  background: rgba(255, 255, 255, 0.88);
+  cursor: pointer;
+}
+.classroom-drilldown-add::after {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  padding: 6px 9px;
+  border-radius: 7px;
+  color: #fff;
+  background: #302a3b;
+  content: attr(data-tooltip);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 4px);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s ease;
+}
+.classroom-drilldown-add:hover::after,
+.classroom-drilldown-add:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+.classroom-drilldown-add:hover { background: #fff; }
+.subject-existing-list {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 250px;
+  max-height: 360px;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid #e7e3ee;
+  border-radius: 12px;
+  background: #faf9fc;
+}
+.subject-existing-list > strong {
+  color: #36313f;
+  font-size: 12px;
+}
+.subject-existing-list ul {
+  display: grid;
+  align-content: start;
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.subject-existing-list li {
+  position: relative;
+  padding: 7px 4px 7px 17px;
+  border-bottom: 1px solid #ece9f0;
+  color: #504760;
+  font-size: 11px;
+}
+.subject-existing-list li::before {
+  position: absolute;
+  top: 12px;
+  left: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #8d6eb8;
+  content: "";
+}
+.subject-existing-list p {
+  margin: 0;
+  color: #62626c;
+  font-size: 12px;
+}
+@media (max-width: 680px) {
+  .subject-existing-list { min-height: 0; max-height: 210px; }
+  .subject-existing-list ul { max-height: 140px; }
 }
 
 /* Gradient Variants inspired by Overview */
@@ -5361,14 +5440,13 @@ math-field::part(menu-toggle) {
   padding-top: 4px;
 }
 
-/* Detail view header */
 .class-detail-banner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 14px 18px;
-  background: var(--staff-surface, #ffffff);
+  background: var(--staff-surface, #fff);
   border: 1px solid var(--staff-border, #e5e7eb);
   border-radius: 12px;
   margin-bottom: 16px;
@@ -5376,38 +5454,53 @@ math-field::part(menu-toggle) {
 }
 .class-detail-banner > div { min-width: 0; max-width: 100%; }
 .class-detail-banner > div:last-child { flex-wrap: wrap; }
-.class-detail-back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--staff-text, #334155);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  padding: 6px 10px;
-  border-radius: 6px;
-  transition: background 0.15s ease;
-}
-.class-detail-back-btn:hover {
-  background: var(--staff-subtle-bg, #f1f5f9);
-}
-.class-detail-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.class-detail-info h3 {
+.class-detail-banner .class-detail-info { display: flex; flex-direction: column; gap: 2px; }
+.class-detail-banner .class-detail-info h3 {
   font-size: 17px;
   font-weight: 700;
   color: var(--staff-text, #0f172a);
   margin: 0;
 }
-.class-detail-info p {
+.class-detail-banner .class-detail-info p {
   font-size: 12px;
   color: var(--staff-muted, #64748b);
   margin: 0;
+}
+
+/* Selected grade heading */
+.class-detail-heading {
+  min-height: 40px;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+.class-detail-info { min-width: 0; }
+.class-detail-heading h3 {
+  margin: 0;
+  color: var(--staff-ink, #17171a);
+  font-size: 24px;
+  line-height: 1.2;
+  font-weight: 700;
+}
+.class-detail-edit {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--staff-muted, #64748b);
+  background: transparent;
+  cursor: pointer;
+}
+.class-detail-edit:hover { color: var(--staff-ink, #17171a); background: transparent; }
+.class-detail-edit:focus-visible {
+  outline: 2px solid #7867d9;
+  outline-offset: 2px;
 }
 
 /* ─── UNIFIED MONITORING CARD & OVERVIEW HERO SPLIT ──────────────────────── */

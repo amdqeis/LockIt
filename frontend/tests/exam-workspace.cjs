@@ -40,7 +40,7 @@ async function setup(browser, options = {}) {
     if (url.pathname.startsWith('/api/question-banks/media/')) return options.brokenImage ? route.abort() : route.fulfill({ status: 200, contentType: 'image/png', body: image });
     if (!state.online && url.pathname.startsWith('/api/exam-session')) return route.abort();
     if (url.pathname === '/api/exam-session/waiting') return route.fulfill({ json: { success: true, data: { student: { id: 'student-1', name: 'Siswa Uji', nisn: '1234567890', status: 'active', isLocked: state.locked }, exam: { id: 'exam-1', title: 'Ujian matematika', accessCode: 'ABC123', status: 'active', durationMinutes: 60, endTime: end, serverTime: now } } } });
-    if (url.pathname === '/api/exam-session') return route.fulfill({ json: { success: true, data: { student: { id: 'student-1', name: 'Siswa Uji', nisn: '1234567890', isLocked: false }, exam: { id: 'exam-1', title: 'Ujian matematika', description: 'Persamaan dan gambar', endTime: end, settings: { display_mode: options.mode || 'one_by_one' }, violationPolicy: {} }, questions: items, totalQuestions: items.length, hasMore: false, answers: Object.entries(saved).map(([questionId, selectedOption]) => ({ questionId, selectedOption })), serverTime: now } } });
+    if (url.pathname === '/api/exam-session') return route.fulfill({ json: { success: true, data: { student: { id: 'student-1', name: 'Siswa Uji', nisn: '1234567890', isLocked: false }, exam: { id: 'exam-1', title: 'Ujian matematika', description: 'Persamaan dan gambar', endTime: end, settings: { display_mode: options.mode || 'one_by_one' }, violationPolicy: { detect_fullscreen_exit: false } }, questions: items, totalQuestions: items.length, hasMore: false, answers: Object.entries(saved).map(([questionId, selectedOption]) => ({ questionId, selectedOption })), serverTime: now } } });
     if (url.pathname === '/api/exam-session/answer') { if (state.locked) return route.fulfill({ status: 423, json: { success: false, error: { code: 'STUDENT_LOCKED', message: 'Ujian terkunci.' } } }); const body = route.request().postDataJSON(); saved[body.questionId] = body.selectedOption; return route.fulfill({ json: { success: true, data: { selectedOption: body.selectedOption } } }); }
     if (url.pathname === '/api/exam-session/heartbeat') return route.fulfill({ json: { success: true, data: { isLocked: state.locked, isExamActive: true, serverTime: now, warning: null } } });
     if (url.pathname === '/api/exam-session/submit') { submitted = true; return route.fulfill({ json: { success: true, data: {} } }); }
@@ -87,14 +87,14 @@ async function setup(browser, options = {}) {
     await page.reload();
     await page.getByRole('button', { name: 'Ditandai', exact: true }).waitFor();
     assert.equal(await page.locator('.choice input').first().isChecked(), true);
-    await page.getByRole('button', { name: /Soal 2, belum diisi/ }).focus();
+    await page.getByRole('button', { name: /^Soal 2(?:,|$)/ }).focus();
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.activeElement?.id === 'question-item-q2');
     await page.locator('.choice input').first().check();
     await page.locator('.choice input').nth(1).check();
     await page.waitForTimeout(800);
     assert.equal(saved.q2, 'AA,B');
-    await page.getByRole('button', { name: /Soal 3, belum diisi/ }).click();
+    await page.getByRole('button', { name: /^Soal 3(?:,|$)/ }).click();
     await page.getByLabel('Jawaban Anda').fill('Jawaban singkat');
     await page.waitForTimeout(800);
     assert.equal(saved.q3, 'Jawaban singkat');
@@ -120,27 +120,25 @@ async function setup(browser, options = {}) {
     await page.getByRole('heading',{name:'Ujian selesai'}).waitFor();
     await page.getByText('Nilai Anda').waitFor();
     await page.getByText('Sebagian jawaban masih menunggu penilaian guru.').waitFor();
-    await page.getByRole('button',{name:'Review jawaban'}).click();
-    await page.getByRole('dialog').getByText('Jawaban Anda',{exact:false}).first().waitFor();
-    await page.getByRole('dialog').locator('h2').evaluate(el => { el.textContent = 'Judul ujian yang sangat panjang untuk memeriksa tampilan popup pada layar ponsel '.repeat(3); });
-    await page.waitForTimeout(400);
-    const reviewLayout = await page.getByRole('dialog').evaluate(dialog => { const header = dialog.querySelector('.dialog-header').getBoundingClientRect(); const content = dialog.querySelector('.dialog-content'); content.scrollTop = content.scrollHeight; const body = content.getBoundingClientRect(); return { headerBottom: header.bottom, bodyTop: body.top, bodyBottom: body.bottom, scrollTop: content.scrollTop, scrollHeight: content.scrollHeight, clientHeight: content.clientHeight }; });
-    assert.ok(reviewLayout.bodyTop >= reviewLayout.headerBottom - 1 && reviewLayout.bodyBottom <= 568);
-    assert.ok(reviewLayout.scrollHeight > reviewLayout.clientHeight && reviewLayout.scrollTop > 0, 'long review remains scrollable below long header');
-    await page.keyboard.press('Escape');
-    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Review jawaban');
+    await page.getByRole('link',{name:'Review jawaban'}).click();
+    await page.waitForURL('**/exam/review/student-1');
+    await page.getByText('Nilai Akhir', { exact: true }).waitFor();
+    assert.equal(await page.locator('.navigator-item').count(), 3);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.getByRole('link', { name: 'Kembali ke Riwayat' }).click();
+    await page.getByRole('link', { name: 'Review jawaban' }).waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('eduquas:exam-flags:exam-1:student-1')), null);
     await context.close();
 
     const all = await setup(browser, { mode: 'all_at_once', reducedMotion: 'reduce' });
     assert.equal(await all.page.locator('.exam-question').count(), 3);
     assert.equal(await all.page.locator('.navigator-item.marked').count(), 0, 'flags are isolated between browsers');
-    await all.page.getByRole('button', { name: /Soal 3, belum diisi/ }).click();
+    await all.page.getByRole('button', { name: /^Soal 3(?:,|$)/ }).click();
     assert.equal(await all.page.evaluate(() => document.activeElement.id), 'question-item-q3');
     await all.context.close();
 
     const incomplete = await setup(browser, {showScore:false,canReview:false});
-    await incomplete.page.getByRole('button',{name:/Soal 3, belum diisi/}).click();
+    await incomplete.page.getByRole('button',{name:/^Soal 3(?:,|$)/}).click();
     await incomplete.page.getByRole('button',{name:'Kumpulkan jawaban'}).click();
     await incomplete.page.getByText('Masih ada 3 soal belum diisi.').waitFor();
     await incomplete.page.getByRole('button',{name:'Lanjutkan pengumpulan'}).click();
@@ -148,23 +146,23 @@ async function setup(browser, options = {}) {
     await incomplete.page.waitForURL('**/exam/done?studentId=*');
     await incomplete.page.getByRole('heading',{name:'Ujian matematika'}).waitFor();
     assert.equal(await incomplete.page.getByText('Nilai Anda').count(),0);
-    assert.equal(await incomplete.page.getByRole('button',{name:'Review jawaban'}).count(),0);
+    assert.equal(await incomplete.page.getByRole('link',{name:'Review jawaban'}).count(),0);
     await incomplete.context.close();
 
     for (const permissions of [{showScore:false,canReview:true}, {showScore:true,canReview:false}]) {
       const scenario = await setup(browser, permissions);
-      await scenario.page.getByRole('button',{name:/Soal 3, belum diisi/}).click();
+      await scenario.page.getByRole('button',{name:/^Soal 3(?:,|$)/}).click();
       await scenario.page.getByRole('button',{name:'Kumpulkan jawaban'}).click();
       await scenario.page.getByRole('button',{name:'Lanjutkan pengumpulan'}).click();
       await scenario.page.getByRole('button',{name:'Ya, kumpulkan'}).click();
       await scenario.page.waitForURL('**/exam/done?studentId=*');
       await scenario.page.getByRole('heading',{name:'Ujian matematika'}).waitFor();
       assert.equal(await scenario.page.getByText('Nilai Anda').count(), permissions.showScore ? 1 : 0);
-      assert.equal(await scenario.page.getByRole('button',{name:'Review jawaban'}).count(), permissions.canReview ? 1 : 0);
+      assert.equal(await scenario.page.getByRole('link',{name:'Review jawaban'}).count(), permissions.canReview ? 1 : 0);
       if (permissions.canReview) {
-        await scenario.page.getByRole('button',{name:'Review jawaban'}).click();
-        await scenario.page.getByRole('dialog').getByText('Soal 1').waitFor();
-        assert.equal(await scenario.page.getByRole('dialog').getByText('Nilai', {exact:false}).count(), 0);
+        await scenario.page.getByRole('link',{name:'Review jawaban'}).click();
+        await scenario.page.locator('.navigator-item').first().waitFor();
+        assert.equal(await scenario.page.getByText('Nilai Akhir', {exact:true}).count(), 0);
       }
       await scenario.context.close();
     }
@@ -233,7 +231,7 @@ async function setup(browser, options = {}) {
       await locked.context.close();
     }
     const duringConfirm = await setup(browser);
-    await duringConfirm.page.getByRole('button', { name: /Soal 3, belum diisi/ }).click();
+    await duringConfirm.page.getByRole('button', { name: /^Soal 3(?:,|$)/ }).click();
     await duringConfirm.page.getByRole('button', { name: 'Kumpulkan jawaban' }).click();
     await duringConfirm.page.getByRole('dialog', { name: 'Periksa sebelum mengumpulkan' }).waitFor();
     duringConfirm.state.locked = true;
