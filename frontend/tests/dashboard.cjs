@@ -46,7 +46,7 @@ async function setup(browser, width) {
     for (const width of [320, 390, 768, 1024, 1440]) {
       const { context, page, errors } = await setup(browser, width);
       await page.goto(`${origin}/dashboard`);
-      await page.getByText('Ujian yang memerlukan perhatian').waitFor();
+      await page.getByText('Dalam persiapan & terjadwal').waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `dashboard overflow at ${width}`);
       if (width === 390 || width === 1440) await page.screenshot({ path: `/tmp/eduquas-dashboard-${width}.png`, fullPage: true });
       if (width < 800) await page.getByRole('button', { name: 'Buka navigasi' }).click();
@@ -64,7 +64,7 @@ async function setup(browser, width) {
     {
       const { context, page, calls, errors } = await setup(browser, 1440);
       await page.goto(`${origin}/dashboard`);
-      await page.getByText('Ujian yang memerlukan perhatian').waitFor();
+      await page.getByText('Dalam persiapan & terjadwal').waitFor();
       const initialAuthRequests = calls.filter(call => call.path === '/api/auth/me').length;
       const sidebar = page.locator('.staff-sidebar');
       await sidebar.getByRole('link', { name: 'Ujian', exact: true }).click();
@@ -82,7 +82,7 @@ async function setup(browser, width) {
     {
       const { context, page, calls, errors } = await setup(browser, 1440);
       await page.goto(`${origin}/dashboard`);
-      await page.getByText('Ujian yang memerlukan perhatian').waitFor();
+      await page.getByText('Dalam persiapan & terjadwal').waitFor();
       await page.getByRole('button', { name: /Cari ujian atau menu/ }).click();
       const search = page.getByRole('dialog', { name: 'Cari' });
       await search.getByLabel('Cari ujian atau menu').fill('Matematika');
@@ -120,7 +120,7 @@ async function setup(browser, width) {
     {
       const { context, page } = await setup(browser, 390);
       await page.goto(`${origin}/dashboard`);
-      await page.getByText('Ujian yang memerlukan perhatian').waitFor();
+      await page.getByText('Dalam persiapan & terjadwal').waitFor();
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       await page.evaluate(() => {
         const start = new Touch({ identifier: 1, target: document.body, clientX: 10, clientY: 500 });

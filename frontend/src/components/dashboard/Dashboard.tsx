@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
-import { LayoutGroup, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, animate, motion, useReducedMotion } from "framer-motion";
 import { staffApi, staffSend } from "@/lib/staff-api";
 import { motionTokens, pageVariants } from "@/lib/motion";
 import { queryCache, useCachedQuery } from "@/lib/data-cache";
@@ -142,102 +142,404 @@ type OverviewData = {
   upcomingExams?: OverviewExamItem[];
   exams: OverviewExamItem[];
 };
+function AnimatedCount({ value, reduce }: { value: number | undefined; reduce: boolean | null }) {
+  const [display, setDisplay] = useState<number>(value ?? 0);
+  const prevRef = useRef<number>(value ?? 0);
+
+  useEffect(() => {
+    if (value === undefined) return;
+    if (reduce) {
+      prevRef.current = value;
+      const frame = requestAnimationFrame(() => setDisplay(value));
+      return () => cancelAnimationFrame(frame);
+    }
+    const controls = animate(prevRef.current, value, {
+      duration: motionTokens.chart,
+      ease: motionTokens.ease,
+      onUpdate: (latest) => setDisplay(Math.round(latest)),
+    });
+    prevRef.current = value;
+    return () => controls.stop();
+  }, [value, reduce]);
+
+  if (value === undefined) return <>—</>;
+  return <>{reduce ? value : display}</>;
+}
+
+function formatExamTime(iso?: string | null) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatScheduleBadge(iso?: string | null) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function Overview() {
   const router = useRouter();
   const reduce = useReducedMotion();
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { data: actions, loading, isRefetching, error: summaryError } = useCachedQuery<OverviewData>(
     "/api/dashboard/overview",
     () => staffApi<OverviewData>("/api/dashboard/overview"),
     { ttlMs: 30000 }
   );
 
-  const appear = (delay: number) => ({ initial: reduce ? false as const : { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 }, transition: { duration: reduce ? 0 : .32, delay: reduce ? 0 : delay } });
-  const drafts = actions?.upcomingExams?.length ? actions.upcomingExams : (actions?.exams.filter(exam => exam.status === "draft") || []);
-  const activeList = actions?.activeExams?.length ? actions.activeExams : (actions?.exams.filter(exam => exam.status === "active") || []);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const cardAppear = (delay: number) =>
+    reduce
+      ? {}
+      : {
+          initial: { opacity: 0, y: 16, scale: 0.982 },
+          animate: { opacity: 1, y: 0, scale: 1 },
+          transition: {
+            type: "spring" as const,
+            stiffness: 310,
+            damping: 28,
+            mass: 0.85,
+            delay,
+          },
+        };
+
+  const drafts = actions?.upcomingExams?.length
+    ? actions.upcomingExams
+    : actions?.exams.filter((exam) => exam.status === "draft") || [];
+  const activeList = actions?.activeExams?.length
+    ? actions.activeExams
+    : actions?.exams.filter((exam) => exam.status === "active") || [];
+  const activeCount = actions?.activeCount ?? activeList.length;
+
+  function copyAccessCode(event: React.MouseEvent, examId: string, code: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(code).catch(() => {});
+    }
+    setCopiedId(examId);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedId((current) => (current === examId ? null : current));
+    }, 1600);
+  }
 
   if (loading && !actions) return <DashboardSkeleton />;
 
-  return <section className="overview-example" aria-labelledby="overview-title">
-    {isRefetching && <div className="staff-update-indicator" role="status"><span className="staff-update-dot" /><span>Memperbarui data</span></div>}
-    <div className="overview-example-heading"><div><span className="overview-eyebrow">01 · OVERVIEW</span><h2 id="overview-title">Ringkasan ujian</h2></div><div style={{ display: "flex", gap: "10px", alignItems: "center" }}><MotionLink href="/dashboard/ujian" className="overview-heading-link" whileHover={reduce ? undefined : { x: 2 }} whileTap={reduce ? undefined : { scale: 0.98 }} {...getPrefetchProps("/dashboard/ujian", router)}>Semua ujian <Icon name="arrow" size={15}/></MotionLink><MotionLink href="/dashboard/ujian?create=true" className="staff-primary" style={{ height: "36px", padding: "0 16px", textDecoration: "none", fontSize: "11px" }} whileHover={reduce ? undefined : { y: -2, scale: 1.012 }} whileTap={reduce ? undefined : { scale: 0.965 }} transition={{ type: "spring", stiffness: 580, damping: 30 }}><Icon name="plus" size={15}/> Buat ujian</MotionLink></div></div>
-    {summaryError && <p className="staff-error" role="alert">Ringkasan belum dapat dimuat: {summaryError}</p>}
-    <div className="overview-example-grid">
-      <motion.div className="overview-card overview-hero" {...appear(.06)}>
-        <div className="overview-hero-top">
-          <span>Aktivitas Ujian</span>
-          <span className="overview-icon"><Icon name="monitor" size={16}/></span>
+  const nextScheduled = drafts.find((exam) => exam.scheduledStartAt);
+
+  return (
+    <section className="overview-example" aria-labelledby="overview-title">
+      {isRefetching && (
+        <div className="staff-update-indicator" role="status">
+          <span className="staff-update-dot" />
+          <span>Memperbarui data</span>
         </div>
-        <div className="overview-hero-split">
-          <div className="overview-hero-col">
-            <div className="overview-hero-col-title">
-              <span>Sedang Berlangsung</span>
-              <span className="overview-hero-col-badge">{actions?.activeCount ?? activeList.length}</span>
-            </div>
-            {activeList.length > 0 ? (
-              <div className="overview-hero-col-list">
-                {activeList.map((exam) => (
-                  <Link
-                    key={exam.id}
-                    href={`/dashboard/monitoring?exam=${encodeURIComponent(exam.id)}`}
-                    className="overview-hero-item"
-                    title={exam.title}
-                    {...getPrefetchProps("/dashboard/monitoring", router)}
-                  >
-                    <div className="overview-hero-item-main">
-                      <span className="overview-hero-item-title">{exam.title}</span>
-                      <span className="overview-hero-item-sub">
-                        {exam.className || "Semua Kelas"} · {exam._count?.students ?? 0} peserta
-                      </span>
-                    </div>
-                    <Icon name="arrow" size={12} />
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <p className="overview-hero-empty">Tidak ada ujian yang sedang berlangsung.</p>
-            )}
-          </div>
-          <div className="overview-hero-col">
-            <div className="overview-hero-col-title">
-              <span>Akan Datang</span>
-              <span className="overview-hero-col-badge">{actions?.upcomingCount ?? drafts.length}</span>
-            </div>
-            {drafts.length > 0 ? (
-              <div className="overview-hero-col-list">
-                {drafts.map((exam) => (
-                  <Link
-                    key={exam.id}
-                    href={`/dashboard/monitoring?exam=${encodeURIComponent(exam.id)}`}
-                    className="overview-hero-item"
-                    title={exam.title}
-                    {...getPrefetchProps("/dashboard/monitoring", router)}
-                  >
-                    <div className="overview-hero-item-main">
-                      <span className="overview-hero-item-title">{exam.title}</span>
-                      <span className="overview-hero-item-sub">
-                        {exam.className || "Semua Kelas"} · {exam.scheduledStartAt ? new Date(exam.scheduledStartAt).toLocaleDateString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : `${exam._count.questions} soal`}
-                      </span>
-                    </div>
-                    <Icon name="arrow" size={12} />
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <p className="overview-hero-empty">Belum ada ujian terjadwal berikutnya.</p>
-            )}
-          </div>
-        </div>
-        <div className="overview-hero-content" style={{ marginTop: "auto", paddingTop: "4px" }}>
-          <Link href="/dashboard/monitoring" className="overview-light-link" {...getPrefetchProps("/dashboard/monitoring", router)}>
-            Buka panel monitoring <Icon name="arrow" size={15}/>
-          </Link>
-        </div>
+      )}
+
+      <motion.div
+        className="overview-example-heading"
+        initial={reduce ? false : { opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={reduce ? { duration: 0 } : { duration: 0.28, ease: motionTokens.ease }}
+      >
+        <h2 id="overview-title">Ringkasan ujian</h2>
+        <MotionLink
+          href="/dashboard/ujian?create=true"
+          className="staff-primary overview-create-cta"
+          whileHover={reduce ? undefined : { y: -2, scale: 1.015 }}
+          whileTap={reduce ? undefined : { scale: 0.965 }}
+          transition={motionTokens.press}
+          {...getPrefetchProps("/dashboard/ujian", router)}
+        >
+          <Icon name="plus" size={15} /> Buat ujian
+        </MotionLink>
       </motion.div>
-      <motion.div className="overview-card overview-status" {...appear(.1)}><div className="overview-card-head"><div><span className="overview-card-label">Perlu perhatian</span><h3>{actions ? actions.waiting + actions.ungraded : "—"}</h3></div><span className="overview-status-tag">Saat ini</span></div><div className="overview-status-items"><Link href="/dashboard/monitoring" {...getPrefetchProps("/dashboard/monitoring", router)}><span>Permintaan peserta</span><strong>{actions?.waiting ?? "—"}</strong></Link><Link href="/dashboard/hasil" {...getPrefetchProps("/dashboard/hasil", router)}><span>Menunggu penilaian</span><strong>{actions?.ungraded ?? "—"}</strong></Link></div><span className="overview-status-foot">Data terbaru dari dashboard</span></motion.div>
-      <div className="overview-metric-pair"><motion.div className="overview-card overview-metric overview-blue" {...appear(.12)}><div className="overview-metric-head"><span><Icon name="users" size={15}/> Permintaan peserta</span><Link href="/dashboard/monitoring" aria-label="Lihat permintaan peserta" {...getPrefetchProps("/dashboard/monitoring", router)}><Icon name="arrow" size={16}/></Link></div><div><strong>{actions?.waiting ?? "—"}</strong><small>menunggu persetujuan</small></div></motion.div><motion.div className="overview-card overview-metric overview-coral" {...appear(.14)}><div className="overview-metric-head"><span><Icon name="results" size={15}/> Penilaian</span><Link href="/dashboard/hasil" aria-label="Lihat jawaban menunggu penilaian" {...getPrefetchProps("/dashboard/hasil", router)}><Icon name="arrow" size={16}/></Link></div><div><strong>{actions?.ungraded ?? "—"}</strong><small>jawaban menunggu penilaian</small></div></motion.div></div>
-      <motion.div className="overview-card overview-action" {...appear(.16)}><span>Bank Soal</span><h3>Siapkan soal untuk ujian berikutnya.</h3><p>Kelola bank soal dan mata pelajaran.</p><Link href="/dashboard/bank-soal" className="overview-light-link" {...getPrefetchProps("/dashboard/bank-soal", router)}>Buka bank soal <Icon name="arrow" size={14}/></Link></motion.div>
-    </div>
-    <div className="overview-feeds"><motion.div className="overview-card overview-feed" {...appear(.18)}><div className="overview-feed-head"><div><span className="overview-eyebrow">02 · UJIAN</span><h3>Ujian yang memerlukan perhatian</h3></div><div style={{ display: "flex", gap: "8px", alignItems: "center" }}><MotionLink href="/dashboard/ujian?create=true" className="staff-primary" style={{ height: "30px", padding: "0 12px", textDecoration: "none", fontSize: "11px" }} whileHover={reduce ? undefined : { y: -2, scale: 1.012 }} whileTap={reduce ? undefined : { scale: 0.965 }} transition={{ type: "spring", stiffness: 580, damping: 30 }}><Icon name="plus" size={14}/> Buat ujian</MotionLink><MotionLink href="/dashboard/ujian" whileHover={reduce ? undefined : { x: 2 }} whileTap={reduce ? undefined : { scale: 0.98 }} {...getPrefetchProps("/dashboard/ujian", router)}>Lihat semua <Icon name="arrow" size={14}/></MotionLink></div></div><div className="overview-feed-subtitle">Ujian aktif dan yang masih dalam persiapan</div>{!actions ? (!summaryError && <DashboardSkeleton />) : actions.exams.length ? <div className="overview-feed-list">{actions.exams.map(exam => <Link className="overview-feed-row" href={`/dashboard/monitoring?exam=${encodeURIComponent(exam.id)}`} key={exam.id}><span className={`overview-feed-icon ${exam.status === "active" ? "is-active" : ""}`}><Icon name="exam" size={14}/></span><span className="overview-feed-details"><strong>{exam.title}</strong><small>{exam.className || "Kelas belum ditentukan"} · {exam._count.questions} soal</small></span><span className="overview-feed-badge">{exam.status === "active" ? "Berlangsung" : "Persiapan"}</span></Link>)}</div> : <p className="overview-feed-empty">Belum ada ujian. <Link href="/dashboard/ujian">Buat ujian pertama</Link></p>}</motion.div>
-    <motion.div className="overview-card overview-feed" {...appear(.2)}><div className="overview-feed-head"><div><span className="overview-eyebrow">STATUS UJIAN</span><h3>Aktivitas ujian</h3></div></div><div className="overview-feed-subtitle">Ujian yang tersedia pada ringkasan</div>{actions && <div className="overview-feed-list"><Link href="/dashboard/monitoring" className="overview-feed-row" {...getPrefetchProps("/dashboard/monitoring", router)}><span className="overview-feed-icon is-active"><Icon name="monitor" size={14}/></span><span className="overview-feed-details"><strong>Ujian berlangsung</strong><small>Pantau pelaksanaan dan peserta</small></span><span className="overview-feed-count">{actions.activeCount}</span></Link><Link href="/dashboard/ujian" className="overview-feed-row" {...getPrefetchProps("/dashboard/ujian", router)}><span className="overview-feed-icon"><Icon name="exam" size={14}/></span><span className="overview-feed-details"><strong>Dalam persiapan</strong><small>{drafts.length === 6 ? "Enam ujian terbaru ditampilkan" : `${drafts.length} ujian pada ringkasan`}</small></span><span className="overview-feed-count">{drafts.length}</span></Link><Link href="/dashboard/monitoring" className="overview-feed-row" {...getPrefetchProps("/dashboard/monitoring", router)}><span className="overview-feed-icon is-active"><Icon name="users" size={14}/></span><span className="overview-feed-details"><strong>Permintaan menunggu</strong><small>Tinjau antrean peserta</small></span><span className="overview-feed-count">{actions.waiting}</span></Link></div>}<Link className="overview-feed-more" href="/dashboard/monitoring" {...getPrefetchProps("/dashboard/monitoring", router)}>Buka monitoring <Icon name="arrow" size={14}/></Link></motion.div></div>
-  </section>;
+
+      {summaryError && (
+        <p className="staff-error" role="alert">
+          Ringkasan belum dapat dimuat: {summaryError}
+        </p>
+      )}
+
+      <div className="overview-bento-top">
+        <motion.div className="overview-card overview-hero" {...cardAppear(0.04)}>
+          <div className="overview-hero-top">
+            <span className="overview-hero-kicker">Sedang berlangsung</span>
+            <span className="overview-hero-pill">
+              {activeCount > 0 && <span className="overview-live-dot" aria-hidden="true" />}
+              {activeCount} ujian aktif
+            </span>
+          </div>
+
+          {activeList.length > 0 ? (
+            <div className="overview-hero-live-list">
+              {activeList.map((exam, index) => {
+                const startedAt = formatExamTime(exam.startTime);
+                const metaParts = [
+                  exam.className || "Semua Kelas",
+                  exam.subjectName,
+                  startedAt ? `Mulai ${startedAt}` : null,
+                  `${exam._count?.students ?? 0} peserta`,
+                ].filter(Boolean);
+                const isCopied = copiedId === exam.id;
+
+                return (
+                  <motion.div
+                    key={exam.id}
+                    initial={reduce ? false : { opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={
+                      reduce
+                        ? { duration: 0 }
+                        : { duration: 0.24, delay: 0.1 + Math.min(index, 5) * 0.045, ease: motionTokens.ease }
+                    }
+                  >
+                    <MotionLink
+                      href={`/dashboard/monitoring?exam=${encodeURIComponent(exam.id)}`}
+                      className="overview-hero-live-row"
+                      title={exam.title}
+                      whileHover={reduce ? undefined : { x: 3 }}
+                      whileTap={reduce ? undefined : { scale: 0.992 }}
+                      transition={motionTokens.spring}
+                      {...getPrefetchProps("/dashboard/monitoring", router)}
+                    >
+                      <div className="overview-hero-item-main">
+                        <span className="overview-hero-item-title">{exam.title}</span>
+                        <span className="overview-hero-item-sub">{metaParts.join(" · ")}</span>
+                      </div>
+
+                      {exam.accessCode ? (
+                        <button
+                          type="button"
+                          className={`overview-code-pill${isCopied ? " is-copied" : ""}`}
+                          onClick={(event) => copyAccessCode(event, exam.id, exam.accessCode!)}
+                          aria-label={`Salin kode ujian ${exam.accessCode}`}
+                          title="Klik untuk menyalin kode ujian"
+                        >
+                          <AnimatePresence mode="wait" initial={false}>
+                            {isCopied ? (
+                              <motion.span
+                                key="copied"
+                                className="overview-code-value"
+                                initial={reduce ? false : { opacity: 0, y: 4 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                                transition={{ duration: reduce ? 0 : 0.14 }}
+                              >
+                                Tersalin ✓
+                              </motion.span>
+                            ) : (
+                              <motion.span
+                                key="code"
+                                className="overview-code-inner"
+                                initial={reduce ? false : { opacity: 0, y: -4 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={reduce ? { opacity: 0 } : { opacity: 0, y: 4 }}
+                                transition={{ duration: reduce ? 0 : 0.14 }}
+                              >
+                                <small>Kode</small>
+                                <strong className="overview-code-value">{exam.accessCode}</strong>
+                              </motion.span>
+                            )}
+                          </AnimatePresence>
+                        </button>
+                      ) : (
+                        <Icon name="arrow" size={14} />
+                      )}
+                    </MotionLink>
+                  </motion.div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="overview-hero-empty-wrap">
+              <p className="overview-hero-empty">Tidak ada ujian yang sedang berlangsung.</p>
+              {nextScheduled && (
+                <p className="overview-hero-next-hint">
+                  Jadwal terdekat: <strong>{nextScheduled.title}</strong> ({formatScheduleBadge(nextScheduled.scheduledStartAt)})
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="overview-hero-content">
+            <MotionLink
+              href="/dashboard/monitoring"
+              className="overview-light-link"
+              whileHover={reduce ? undefined : { y: -1.5, scale: 1.02 }}
+              whileTap={reduce ? undefined : { scale: 0.965 }}
+              transition={motionTokens.press}
+              {...getPrefetchProps("/dashboard/monitoring", router)}
+            >
+              <span>Buka panel monitoring</span>
+              <Icon name="arrow" size={14} />
+            </MotionLink>
+          </div>
+        </motion.div>
+
+        <div className="overview-action-stack">
+          <MotionLink
+            href="/dashboard/monitoring"
+            className="overview-card overview-metric overview-blue overview-metric-link"
+            {...cardAppear(0.085)}
+            whileHover={reduce ? undefined : { y: -3, scale: 1.01 }}
+            whileTap={reduce ? undefined : { scale: 0.985 }}
+            {...getPrefetchProps("/dashboard/monitoring", router)}
+          >
+            <div className="overview-metric-head">
+              <span>
+                <Icon name="users" size={15} /> Permintaan peserta
+              </span>
+              <span className="overview-metric-arrow" aria-hidden="true">
+                <Icon name="arrow" size={15} />
+              </span>
+            </div>
+            <div>
+              <strong>
+                <AnimatedCount value={actions?.waiting} reduce={reduce} />
+              </strong>
+              <small>menunggu persetujuan di ruang tunggu</small>
+            </div>
+          </MotionLink>
+
+          <MotionLink
+            href="/dashboard/hasil"
+            className="overview-card overview-metric overview-coral overview-metric-link"
+            {...cardAppear(0.13)}
+            whileHover={reduce ? undefined : { y: -3, scale: 1.01 }}
+            whileTap={reduce ? undefined : { scale: 0.985 }}
+            {...getPrefetchProps("/dashboard/hasil", router)}
+          >
+            <div className="overview-metric-head">
+              <span>
+                <Icon name="results" size={15} /> Menunggu penilaian
+              </span>
+              <span className="overview-metric-arrow" aria-hidden="true">
+                <Icon name="arrow" size={15} />
+              </span>
+            </div>
+            <div>
+              <strong>
+                <AnimatedCount value={actions?.ungraded} reduce={reduce} />
+              </strong>
+              <small>jawaban isian singkat belum dinilai</small>
+            </div>
+          </MotionLink>
+        </div>
+      </div>
+
+      <div className="overview-bento-bottom">
+        <motion.div className="overview-card overview-feed" {...cardAppear(0.175)}>
+          <div className="overview-feed-head">
+            <div>
+              <h3>Dalam persiapan &amp; terjadwal</h3>
+              <p className="overview-feed-subtitle">
+                Ujian draft yang akan datang beserta kesiapan soal &amp; jadwal
+              </p>
+            </div>
+            <MotionLink
+              href="/dashboard/ujian"
+              className="overview-heading-link"
+              whileHover={reduce ? undefined : { x: 2 }}
+              whileTap={reduce ? undefined : { scale: 0.98 }}
+              {...getPrefetchProps("/dashboard/ujian", router)}
+            >
+              Kelola semua <Icon name="arrow" size={14} />
+            </MotionLink>
+          </div>
+
+          {!actions ? (
+            !summaryError && <DashboardSkeleton />
+          ) : drafts.length > 0 ? (
+            <div className="overview-feed-list">
+              {drafts.map((exam, index) => {
+                const questionCount = exam._count?.questions ?? 0;
+                const scheduleText = formatScheduleBadge(exam.scheduledStartAt);
+                const badgeTone =
+                  questionCount === 0 ? "is-empty-q" : scheduleText ? "is-scheduled" : "is-ready";
+                const badgeLabel =
+                  questionCount === 0 ? "Belum ada soal" : scheduleText || "Siap dimulai";
+                const subParts = [
+                  exam.className || "Semua Kelas",
+                  exam.subjectName,
+                  `${questionCount} soal`,
+                ].filter(Boolean);
+
+                return (
+                  <motion.div
+                    key={exam.id}
+                    initial={reduce ? false : { opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={
+                      reduce
+                        ? { duration: 0 }
+                        : { duration: 0.22, delay: 0.2 + Math.min(index, 5) * 0.04, ease: motionTokens.ease }
+                    }
+                  >
+                    <MotionLink
+                      className="overview-feed-row"
+                      href="/dashboard/ujian"
+                      whileHover={reduce ? undefined : { x: 3 }}
+                      whileTap={reduce ? undefined : { scale: 0.995 }}
+                      transition={motionTokens.spring}
+                      {...getPrefetchProps("/dashboard/ujian", router)}
+                    >
+                      <span className="overview-feed-details">
+                        <strong>{exam.title}</strong>
+                        <small>{subParts.join(" · ")}</small>
+                      </span>
+                      <span className={`overview-feed-badge ${badgeTone}`}>{badgeLabel}</span>
+                    </MotionLink>
+                  </motion.div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="overview-feed-empty">
+              Belum ada ujian dalam persiapan.{" "}
+              <Link href="/dashboard/ujian?create=true">Buat ujian baru</Link>
+            </p>
+          )}
+        </motion.div>
+
+        <motion.div
+          className="overview-card overview-action"
+          {...cardAppear(0.22)}
+          whileHover={reduce ? undefined : { y: -2 }}
+        >
+          <div className="overview-action-body">
+            <span>Bank Soal</span>
+            <h3>Siapkan paket soal untuk ujian berikutnya.</h3>
+            <p>Kelola soal pilihan ganda, isian singkat, dan mata pelajaran di satu tempat.</p>
+          </div>
+          <MotionLink
+            href="/dashboard/bank-soal"
+            className="overview-light-link"
+            whileHover={reduce ? undefined : { y: -1.5, scale: 1.02 }}
+            whileTap={reduce ? undefined : { scale: 0.965 }}
+            transition={motionTokens.press}
+            {...getPrefetchProps("/dashboard/bank-soal", router)}
+          >
+            <span>Buka bank soal</span>
+            <Icon name="arrow" size={14} />
+          </MotionLink>
+        </motion.div>
+      </div>
+    </section>
+  );
 }
