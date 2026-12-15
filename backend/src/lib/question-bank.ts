@@ -44,11 +44,22 @@ export const questionSchema = z.object({
   if (invalidEquation([q.content, q.options, q.hintContent])) ctx.addIssue({ code: "custom", path: ["content"], message: "Lengkapi slot persamaan." });
   if (q.type === "short_answer") return;
   if (q.options.length < 2) ctx.addIssue({ code: "custom", path: ["options"], message: "Minimal dua pilihan jawaban." });
-  const ids = new Set(q.options.map(o => o.id.toLowerCase()));
-  if (ids.size !== q.options.length) ctx.addIssue({ code: "custom", path: ["options"], message: "ID pilihan harus unik." });
+  const ids = new Set(q.options.map(o => o.id.trim().toLowerCase()));
+  const optionKeys = new Set<string>();
+  for (const [index, option] of q.options.entries()) {
+    const keys = new Set([option.id, option.label].map(key => key.trim().toLowerCase()));
+    if ([...keys].some(key => !key || key.includes(",") || optionKeys.has(key))) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["options", index],
+        message: "ID dan label opsi wajib terisi, tanpa koma, dan tidak boleh bertabrakan dengan opsi lain.",
+      });
+    }
+    for (const key of keys) optionKeys.add(key);
+  }
   if (q.options.some(o => !o.text.trim() && !o.imageUrl)) ctx.addIssue({ code: "custom", path: ["options"], message: "Isi setiap pilihan atau tambahkan gambar." });
   const keys = q.type === "multi_select" ? q.correctAnswers || [] : q.correctAnswer ? [q.correctAnswer] : [];
-  if (!keys.length || keys.some(k => !ids.has(k.toLowerCase()))) ctx.addIssue({ code: "custom", path: ["correctAnswer"], message: "Pilih kunci jawaban yang tersedia." });
+  if (!keys.length || keys.some(k => !ids.has(k.trim().toLowerCase()))) ctx.addIssue({ code: "custom", path: ["correctAnswer"], message: "Pilih kunci jawaban yang tersedia." });
 });
 export const draftContentSchema = z.object({ questions: z.array(z.unknown()).max(200) }).passthrough().superRefine((value, ctx) => {
   const serialized = JSON.stringify(value);

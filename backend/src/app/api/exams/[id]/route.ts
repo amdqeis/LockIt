@@ -5,6 +5,7 @@ import { authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { validateQuestionSelectionCount } from "@/lib/exam-question-selection";
 import { normalizeQuestionForDb } from "@/services/question-parser";
 
 const updateExamSchema = z.object({
@@ -223,6 +224,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       });
       if (!changed.count) throw new AppError("CONFLICT", "Ujian telah berubah. Muat ulang sebelum menyimpan.", 409);
 
+      const effectiveSettings = updateData.settings ?? exam.settings;
       if (exam.status === "draft" && parsed.data.bankId) {
         const source = await tx.questionBank.findUnique({ where: { id: parsed.data.bankId }, include: { questions: { orderBy: { orderIndex: "asc" } } } });
         if (!source || source.revision !== parsed.data.bankRevision) throw new AppError("CONFLICT", "Bank soal berubah. Muat ulang dan pilih soal kembali.", 409);
@@ -231,13 +233,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         if (!selected.length || selected.length !== new Set(parsed.data.questionIds).size) throw new AppError("VALIDATION_ERROR", "Pilih soal yang tersedia dalam bank.", 400);
         if (selected.length > 200) throw new AppError("VALIDATION_ERROR", "Kandidat soal tidak boleh melebihi batas 200 soal.", 400);
 
-        const qSel = (updateData.settings as any)?.question_selection;
-        if (qSel && (qSel.mode === "random_per_student" || qSel.mode === "random_once")) {
-          const count = typeof qSel.count === "number" ? qSel.count : selected.length;
-          if (count < 1 || count > selected.length) {
-            throw new AppError("VALIDATION_ERROR", "Jumlah soal harus antara 1 dan jumlah kandidat soal yang tersedia.", 400);
-          }
-        }
+        validateQuestionSelectionCount(effectiveSettings, selected.length);
         await tx.question.deleteMany({ where: { examId: id } });
         await tx.question.createMany({ data: selected.map((q, index) => ({
           examId: id, orderIndex: index + 1, questionText: q.questionText,
@@ -250,9 +246,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
           points: q.points,
         })) });
         await tx.exam.update({ where: { id }, data: { settings: { ...(updateData.settings || (typeof exam.settings === "object" && exam.settings !== null ? exam.settings : {})), bank_id: source.id, bank_title: source.title } } });
-      }
-
-      if (exam.status === "draft" && !parsed.data.bankId && Array.isArray(parsed.data.questions)) {
+      } else if (exam.status === "draft" && Array.isArray(parsed.data.questions)) {
+        validateQuestionSelectionCount(effectiveSettings, parsed.data.questions.length);
         await tx.question.deleteMany({ where: { examId: id } });
         if (parsed.data.questions.length > 0) {
           const questionData = parsed.data.questions.map((q, idx) => {
@@ -274,6 +269,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
           });
           await tx.question.createMany({ data: questionData });
         }
+      } else if (exam.status === "draft" && parsed.data.settings?.question_selection) {
+        const questionCount = await tx.question.count({ where: { examId: id } });
+        validateQuestionSelectionCount(effectiveSettings, questionCount);
       }
 
       return tx.exam.findUnique({

@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { generateUniqueAccessCode } from "@/lib/code-generator";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { validateQuestionSelectionCount } from "@/lib/exam-question-selection";
 import { normalizeQuestionForDb } from "@/services/question-parser";
 
 const createExamSchema = z.object({
@@ -241,15 +242,7 @@ export async function POST(req: NextRequest) {
       if (bank && (!selected.length || (selection.questionIds && selected.length !== new Set(selection.questionIds).size))) throw new AppError("VALIDATION_ERROR", "Pilih soal yang tersedia dalam bank.", 400);
       if (bank && selected.length > 200) throw new AppError("VALIDATION_ERROR", "Kandidat soal tidak boleh melebihi batas 200 soal.", 400);
 
-      const qSel = (settings as any)?.question_selection;
-      if (qSel && bank) {
-        const count = typeof qSel.count === "number" ? qSel.count : selected.length;
-        if (qSel.mode === "random_per_student" || qSel.mode === "random_once") {
-          if (count < 1 || count > selected.length) {
-            throw new AppError("VALIDATION_ERROR", "Jumlah soal harus antara 1 dan jumlah kandidat soal yang tersedia.", 400);
-          }
-        }
-      }
+      validateQuestionSelectionCount(settings, bank ? selected.length : questions?.length ?? 0);
 
       const resolvedClassName = classroom ? classroom.name : (selection.className ?? null);
       const resolvedSubjectName = subject ? (subject.gradeLevel ? `${subject.name} · ${subject.gradeLevel.name}` : subject.name) : null;

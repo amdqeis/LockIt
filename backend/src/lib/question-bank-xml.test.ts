@@ -11,6 +11,22 @@ const wire = (raw: unknown) => Buffer.from(`<eduquas-bank version="1"><payload e
 const legacy = (options: string, text = "001", points = "10") => Buffer.from(`<exam title="Angka &amp; logika"><question points="${points}"><text>${text}</text><options>${options}</options></question></exam>`);
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6ZkAAAAASUVORK5CYII=", "base64");
 
+test("bank question validation rejects ambiguous option labels and cross-option ID collisions", async () => {
+  const { questionSchema } = await import("./question-bank");
+  const options = [{ id: "opt-A", label: "A", text: "Satu" }, { id: "opt-B", label: "B", text: "Dua" }];
+  const valid = { ...question, options, correctAnswers: ["opt-A", "opt-B"] };
+  assert.equal(questionSchema.safeParse(valid).success, true);
+  for (const other of [
+    { ...options[1], id: " a " },
+    { ...options[1], label: " a " },
+    { ...options[1], label: "B,C" },
+  ]) {
+    const parsed = questionSchema.safeParse({ ...valid, options: [options[0], other], correctAnswers: ["opt-A", other.id] });
+    assert.equal(parsed.success, false);
+    if (!parsed.success) assert.deepEqual(parsed.error.issues[0].path, ["options", 1]);
+  }
+});
+
 test("all question types retain structured equations, hints, text and exact answer keys", async () => {
   const { makeBankXml, validateBankXml, materializeBankXml } = await library;
   const questions = [question, ...["single_choice", "latex"].map(type => ({ ...question, type, correctAnswer: "BB", hint: "Gunakan < & >", hintContent: question.content })), { type: "short_answer", questionText: "Jelaskan 日本語", options: [], points: 1, content: null, hintContent: null }];

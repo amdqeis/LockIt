@@ -37,3 +37,8 @@
 - Halaman Ujian: grup status dan item ujian pada ringkasan kelas memakai daftar datar dengan garis pemisah tipis; latar baris ujian diperkuat menjadi abu-ungu muda agar jelas terpisah dari halaman.
 - Nama ujian pada daftar diperbesar menjadi 13px dan diberi inden 12px; label status/metadatanya diperkecil.
 - Tiap mapel pada detail ujian kelas dapat dilipat melalui baris nama mapel; daftar terbuka secara default.
+- Audit baca saja Wawasan: bank Uji Cobi berisi 15 soal dengan 5 soal jamak. Ujian Cobian memakai 10 soal dan skornya terhitung 100.
+- Chromium dengan API simulasi dan fungsi grading asli menguji paket 5 dari 15 dengan hasil 100, 85, dan 90. Sebanyak 20 tes penugasan, validasi jawaban, dan skor lulus.
+- Perbaikan Wawasan: overview memakai jumlah soal per peserta; paket Acak sekali dibuang saat input berubah dan divalidasi ulang oleh API.
+- Jawaban pada soal lama memakai label yang tampil saat ID pilihan lain bertabrakan. Validasi bank menolak benturan baru.
+- Sebanyak 32 tes backend dan type-check kedua aplikasi lulus. Chromium dengan API simulasi menampilkan 5 soal dan mengirim tepat 5 ID setelah jumlah dan kandidat diubah. Perbaikan belum dideploy.

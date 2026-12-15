@@ -15,6 +15,17 @@ test("multiple selections are validated, deduplicated and saved canonically", ()
   assert.equal(validateChoiceAnswer(options, "Z", true).ok, false);
 });
 
+test("visible labels win over another option's ID on existing questions", () => {
+  const legacy = [
+    { id: "opt-A", label: "A" },
+    { id: "A", label: "B" },
+    { id: "opt-C", label: "C" },
+  ];
+  assert.deepEqual(validateChoiceAnswer(legacy, "A,B", true), { ok: true, value: "A,B" });
+  assert.deepEqual(validateChoiceAnswer(legacy, "A", false), { ok: true, value: "A" });
+  assert.equal(validateChoiceAnswer([...legacy, { id: "opt-D", label: "A" }], "A", false).ok, false);
+});
+
 test("ambiguous comma IDs are rejected instead of corrupting answers", () => {
   const result = validateChoiceAnswer([{ id: "A,B", label: "A,B" }], "A,B", true);
   assert.equal(result.ok, false);

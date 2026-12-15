@@ -38,7 +38,9 @@ export function validateChoiceAnswer(options: unknown, selectedOption: string | 
   if (tokens.some(token => !token) || (!multi && tokens.length !== 1)) return { ok: false, message: "Pilihan jawaban tidak valid." };
   const values: string[] = [];
   for (const token of tokens) {
-    const matches = choices.filter(choice => choice.id === token || choice.label === token);
+    // Browser answers use labels. Resolve IDs only as a fallback for older clients.
+    const labels = choices.filter(choice => choice.label === token);
+    const matches = labels.length ? labels : choices.filter(choice => choice.id === token);
     if (matches.length !== 1) return { ok: false, message: "Pilihan jawaban tidak sesuai dengan soal." };
     const canonical = matches[0].label;
     if (!canonical || canonical.includes(",")) return { ok: false, message: "ID pilihan soal mengandung koma dan tidak dapat disimpan. Hubungi pengawas." };

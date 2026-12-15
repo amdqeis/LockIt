@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { examQuestionCount, readQuestionSelection } from "@/lib/exam-question-selection";
 
 export interface StudentAssignment {
   questionIds: string[];
@@ -70,15 +71,10 @@ export async function ensureStudentAssignment(student: {
   const settings = (student.exam.settings && typeof student.exam.settings === "object"
     ? student.exam.settings
     : {}) as Record<string, unknown>;
-  const selection = (settings.question_selection && typeof settings.question_selection === "object"
-    ? settings.question_selection
-    : { mode: "manual" }) as Record<string, unknown>;
-
   let selected = [...allQuestions];
 
-  if (selection.mode === "random_per_student") {
-    const rawCount = typeof selection.count === "number" ? selection.count : allQuestions.length;
-    const targetCount = Math.max(1, Math.min(rawCount, allQuestions.length));
+  if (readQuestionSelection(settings)?.mode === "random_per_student") {
+    const targetCount = examQuestionCount(settings, allQuestions.length);
     const shuffledPool = pseudoRandomShuffle(allQuestions, student.nisn, student.exam.id);
     selected = shuffledPool.slice(0, targetCount);
   }

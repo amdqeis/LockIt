@@ -125,7 +125,12 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
   const [banks, setBanks] = useState<Bank[]>([]);
   const [bank, setBank] = useState<Bank | null>(null);
   const [ids, setIds] = useState<string[]>([]);
-  const [randomOnceSubset, setRandomOnceSubset] = useState<string[]>([]);
+  const [randomOnceDraw, setRandomOnceDraw] = useState<{ candidates: string[]; questions: string[] } | null>(null);
+  const selectionCount = Number(form.selectionCount);
+  const canDraw = Number.isInteger(selectionCount) && selectionCount > 0 && selectionCount <= Math.min(ids.length, 200);
+  const randomOnceSubset = randomOnceDraw?.candidates === ids && randomOnceDraw.questions.length === selectionCount
+    ? randomOnceDraw.questions
+    : null;
   const [filter, setFilter] = useState(() => searchParams.get("search") || "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -343,6 +348,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
   }, [form.bankId]);
 
   function change<K extends keyof Form>(key: K, value: Form[K]) {
+    if (key === "selectionCount" || key === "selectionMode" || key === "bankId") setRandomOnceDraw(null);
     setForm(v => ({ ...v, [key]: value }));
   }
 
@@ -378,7 +384,8 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
       return true;
     }
     if (step === 1) {
-      if ((!editing || replaceQuestions) && (!bank || bank.id !== form.bankId || !ids.length)) {
+      if (editing && !replaceQuestions) return true;
+      if (!bank || bank.id !== form.bankId || !ids.length) {
         setError("Pilih bank soal dan setidaknya satu butir soal.");
         return false;
       }
@@ -387,17 +394,12 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
         return false;
       }
       if (form.selectionMode !== "manual") {
-        const count = Number(form.selectionCount);
-        if (isNaN(count) || count < 1 || !Number.isInteger(count)) {
+        if (!Number.isInteger(selectionCount) || selectionCount < 1) {
           setError("Jumlah soal harus berupa angka bulat positif.");
           return false;
         }
-        if (count > ids.length) {
-          setError(`Jumlah soal (${count}) tidak boleh melebihi jumlah kandidat (${ids.length}).`);
-          return false;
-        }
-        if (count > 200) {
-          setError("Jumlah soal tidak boleh melebihi 200 butir.");
+        if (selectionCount > ids.length) {
+          setError(`Jumlah soal (${selectionCount}) tidak boleh melebihi jumlah kandidat (${ids.length}).`);
           return false;
         }
       }
@@ -470,17 +472,15 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
         }
       }
 
-      let resolvedQuestionIds = ids;
-      if (form.selectionMode === "random_once") {
-        resolvedQuestionIds = randomOnceSubset.length
-          ? randomOnceSubset
-          : shuffleSubset(ids, Number(form.selectionCount) || ids.length);
-      }
+      const selectingQuestions = !editing || replaceQuestions;
+      const resolvedQuestionIds = selectingQuestions && form.selectionMode === "random_once"
+        ? randomOnceSubset ?? shuffleSubset(ids, selectionCount)
+        : ids;
 
       const questionSelectionPayload = {
         mode: form.selectionMode,
         ...(form.selectionMode !== "manual" && form.selectionCount
-          ? { count: Number(form.selectionCount) }
+          ? { count: selectionCount }
           : {}),
       };
 
@@ -497,10 +497,13 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
         scheduledStartAt: scheduleIso,
         passingScore: passing,
         ...(editing ? { revision: editing.revision } : { subjectId: form.subjectId }),
-        ...(!editing || replaceQuestions ? { bankId: bank!.id, bankRevision: bank!.revision, questionIds: resolvedQuestionIds } : {}),
+        ...(selectingQuestions ? { bankId: bank!.id, bankRevision: bank!.revision, questionIds: resolvedQuestionIds } : {}),
         settings: {
-          ...(!editing || replaceQuestions ? { bank_id: bank!.id, bank_title: bank!.title } : {}),
-          question_selection: questionSelectionPayload,
+          ...(selectingQuestions ? {
+            bank_id: bank!.id,
+            bank_title: bank!.title,
+            question_selection: questionSelectionPayload,
+          } : {}),
           randomize_questions: form.randomQuestions,
           randomize_choices: form.randomOptions,
           show_score_to_student: form.showScore,
@@ -523,8 +526,10 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
       };
 
       await staffSend(editing ? `/api/exams/${editing.id}` : "/api/exams", editing ? "PUT" : "POST", payload);
+      queryCache.invalidate("/api/dashboard/overview");
       setIsCreating(false);
       setEditing(null);
+      setRandomOnceDraw(null);
       setForm(initial);
       setActiveStep(0);
       await reload();
@@ -571,6 +576,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
     setEditing(exam);
     setIsCreating(false);
     setReplaceQuestions(false);
+    setRandomOnceDraw(null);
     setError("");
     setForm({
       ...initial,
@@ -1064,18 +1070,15 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
                                   <MotionButton
                                     type="button"
                                     className="staff-secondary"
+                                    disabled={!canDraw}
                                     style={{ fontSize: 11, padding: "0 10px", height: 32, marginLeft: "auto" }}
-                                    onClick={() => {
-                                      const count = Number(form.selectionCount) || ids.length;
-                                      const shuffled = shuffleSubset(ids, count);
-                                      setRandomOnceSubset(shuffled);
-                                    }}
+                                    onClick={() => setRandomOnceDraw({ candidates: ids, questions: shuffleSubset(ids, selectionCount) })}
                                   >
                                     Acak Ulang
                                   </MotionButton>
                                 )}
                               </div>
-                              {form.selectionMode === "random_once" && randomOnceSubset.length > 0 && (
+                              {form.selectionMode === "random_once" && randomOnceSubset && (
                                 <p style={{ margin: "6px 0 0", fontSize: 11, color: "#17643d", fontWeight: 650 }}>
                                   Hasil acak tersimpan: {randomOnceSubset.length} butir soal terpilih siap diujikan.
                                 </p>
@@ -1349,6 +1352,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
               setError("");
               setEditing(null);
               setReplaceQuestions(false);
+              setRandomOnceDraw(null);
               setForm(initial);
               setActiveStep(0);
               setIsCreating(true);
@@ -1601,6 +1605,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
                     setError("");
                     setEditing(null);
                     setReplaceQuestions(false);
+                    setRandomOnceDraw(null);
                     const targetClass = classrooms.find(
                       (c) => c.name === selectedClassGroup.className || c.id === selectedClassGroup.classroomId
                     );

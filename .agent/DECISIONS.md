@@ -331,3 +331,8 @@
 - Keputusan: Gunakan pemisah horizontal tipis untuk grup status dan tiap baris ujian pada ringkasan hierarki.
 - Alasan: Daftar tetap mudah dipindai tanpa memenuhi ruang dengan panel berbingkai.
 - Ditolak: Mempertahankan kartu berbingkai untuk grup dan item ujian.
+
+### 2026-12-15 — Validasi paket acak dan identitas opsi
+- Jumlah soal per peserta dihitung dari aturan yang sama di ringkasan dan penugasan. Paket Acak sekali dipilih saat menyimpan dan API memeriksa jumlahnya agar semua peserta memakai paket yang sudah disimpan.
+- Jawaban peserta mendahulukan label yang tampil, sementara penilaian tetap membaca kunci sebagai ID. Bank memeriksa keduanya saat disimpan agar builder, browser, dan penilaian merujuk ke opsi yang sama.
+- Alternatif yang ditolak adalah memperbaiki hitungan tampilan saja, mengambil ulang paket saat ujian berjalan, atau mengubah paket peserta yang sudah ditugaskan.

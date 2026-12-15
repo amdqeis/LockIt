@@ -128,6 +128,7 @@ type OverviewExamItem = {
   scheduledStartAt?: string | null;
   startTime?: string | null;
   accessCode?: string;
+  questionCount?: number;
   _count: { questions: number; students?: number };
 };
 
@@ -466,7 +467,7 @@ function Overview() {
           ) : drafts.length > 0 ? (
             <div className="overview-feed-list">
               {drafts.map((exam, index) => {
-                const questionCount = exam._count?.questions ?? 0;
+                const questionCount = exam.questionCount ?? exam._count?.questions ?? 0;
                 const scheduleText = formatScheduleBadge(exam.scheduledStartAt);
                 const badgeTone =
                   questionCount === 0 ? "is-empty-q" : scheduleText ? "is-scheduled" : "is-ready";
