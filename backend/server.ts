@@ -9,13 +9,6 @@ import { verifyAccessToken, verifyStudentSessionToken, hashStudentToken } from "
 import { prisma } from "./src/lib/prisma";
 import { CLIENT_IP_HEADER, resolveClientIp } from "./src/lib/rate-limit";
 import { rescheduleActiveExamsOnBoot, cleanupExpiredTokens } from "./src/lib/scheduler";
-import {
-  isMaintenanceActive,
-  getMaintenanceReason,
-  incrementActiveWrites,
-  decrementActiveWrites,
-  recoverRestoreJournalOnBoot,
-} from "./src/lib/backup-restore";
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = "localhost";
@@ -33,52 +26,11 @@ const studentLastHeartbeat = new Map<string, number>();
 (globalThis as any).studentLastHeartbeat = studentLastHeartbeat;
 
 app.prepare().then(async () => {
-  await recoverRestoreJournalOnBoot().catch((err) => {
-    console.error("[BootRecovery] Error during boot journal recovery:", err);
-  });
-
   const httpServer = createServer(async (req, res) => {
     req.headers[CLIENT_IP_HEADER] = resolveClientIp(req.headers["x-forwarded-for"], req.socket.remoteAddress, trustedProxyHops);
-    const isWrite = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method || "");
-    if (isWrite) {
-      incrementActiveWrites();
-      let decremented = false;
-      const done = () => {
-        if (!decremented) {
-          decremented = true;
-          decrementActiveWrites();
-        }
-      };
-      res.on("finish", done);
-      res.on("close", done);
-    }
 
     try {
       const parsedUrl = parse(req.url!, true);
-      const urlPath = parsedUrl.pathname || "";
-
-      if (isMaintenanceActive()) {
-        const isExempt =
-          urlPath.startsWith("/api/admin/backups/job-status") ||
-          urlPath.startsWith("/api/health");
-
-        if (!isExempt) {
-          res.statusCode = 503;
-          res.setHeader("Content-Type", "application/json");
-          res.setHeader("Retry-After", "3");
-          res.end(
-            JSON.stringify({
-              success: false,
-              error: {
-                code: "SERVICE_MAINTENANCE",
-                message: getMaintenanceReason() || "Sistem sedang dalam proses pemeliharaan (backup/restore). Silakan coba beberapa saat lagi.",
-              },
-            })
-          );
-          return;
-        }
-      }
-
       await handle(req, res, parsedUrl);
     } catch (err) {
       console.error("Error occurred handling", req.url, err);
