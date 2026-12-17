@@ -4,6 +4,8 @@ import { authenticateStudent } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { retrySerializable } from "@/lib/transaction-retry";
 
 const recoverSchema = z.object({
   acknowledgedCycleCount: z.number().int().nonnegative(),
@@ -16,6 +18,18 @@ export async function POST(req: NextRequest) {
 
     if (!["active", "disconnected"].includes(student.status)) {
       return errorResponse("EXAM_NOT_ACTIVE", "Sesi ujian tidak aktif", 403);
+    }
+    if (exam.status !== "active") {
+      return errorResponse("EXAM_NOT_ACTIVE", "Ujian tidak sedang berlangsung", 403);
+    }
+    const now = new Date();
+    if (exam.endTime && now > exam.endTime) {
+      return errorResponse("EXAM_TIME_EXPIRED", "Waktu pengerjaan ujian telah berakhir", 400);
+    }
+
+    const rateLimit = checkRateLimit(student.id, { windowMs: 60_000, max: 20, keyPrefix: "proctoring:recover" });
+    if (!rateLimit.success) {
+      return errorResponse("TOO_MANY_REQUESTS", "Terlalu banyak permintaan pemulihan sesi", 429);
     }
 
     const body = await req.json().catch(() => null);
@@ -30,7 +44,7 @@ export async function POST(req: NextRequest) {
 
     const { acknowledgedCycleCount } = parsed.data;
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await retrySerializable(() => prisma.$transaction(async (tx) => {
       const current = await tx.student.findUniqueOrThrow({
         where: { id: student.id },
       });
@@ -48,8 +62,15 @@ export async function POST(req: NextRequest) {
         };
       }
 
-      // If a newer violation arrived, acknowledgment of older count cannot clear it.
-      if (current.violationCycleCount > acknowledgedCycleCount) {
+      if (!current.recoveryRequired) {
+        return {
+          alreadyRecovered: true,
+          current,
+        };
+      }
+
+      // Require exact acknowledgment of current violation cycle count.
+      if (current.violationCycleCount !== acknowledgedCycleCount) {
         return {
           staleAck: true,
           current,
@@ -69,7 +90,7 @@ export async function POST(req: NextRequest) {
         success: true,
         current: updated,
       };
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable" }));
 
     if (result.locked) {
       return errorResponse(
@@ -97,16 +118,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const io = (globalThis as any).io;
-    io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_recovered", {
-      studentId: student.id,
-      name: student.name,
-      nisn: student.nisn,
-      violationCount: result.current.violationCount,
-      violationCycleCount: result.current.violationCycleCount,
-      recoveryRequired: false,
-      isLocked: false,
-    });
+    if (!result.alreadyRecovered) {
+      const io = (globalThis as any).io;
+      io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_recovered", {
+        studentId: student.id,
+        name: student.name,
+        nisn: student.nisn,
+        violationCount: result.current.violationCount,
+        violationCycleCount: result.current.violationCycleCount,
+        recoveryRequired: false,
+        isLocked: false,
+      });
+    }
 
     return successResponse({
       studentId: student.id,

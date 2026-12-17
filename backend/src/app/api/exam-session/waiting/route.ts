@@ -3,6 +3,7 @@ import { authenticateStudent } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { retrySerializable } from "@/lib/transaction-retry";
 
 export async function GET(req: NextRequest) {
   try {
@@ -17,12 +18,12 @@ export async function GET(req: NextRequest) {
 
     const { student } = await authenticateStudent(req);
     const heartbeatAt = new Date();
-    const heartbeatAccepted = await prisma.$transaction(async tx => {
+    const heartbeatAccepted = await retrySerializable(() => prisma.$transaction(async tx => {
       const changed = await tx.student.updateMany({ where: { id: student.id, sessionTokenHash: student.sessionTokenHash, browserIdentityId: student.browserIdentityId }, data: { browserHeartbeatAt: heartbeatAt, takeoverBrowserId: null, takeoverRequestedAt: null, takeoverApprovedUntil: null } });
       if (!changed.count) return false;
       const lease = await tx.studentBrowserLease.updateMany({ where: { nisn: student.nisn, ownerBrowserId: student.browserIdentityId ?? "" }, data: { lastHeartbeatAt: heartbeatAt, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null } });
       return lease.count === 1;
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable" }));
     if (!heartbeatAccepted) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah dipindahkan atau berubah.", 409);
     const exam = student.exam;
 

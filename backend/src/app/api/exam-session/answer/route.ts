@@ -52,6 +52,9 @@ export async function POST(req: NextRequest) {
     if (student.isLocked) {
       return errorResponse("STUDENT_LOCKED", "Sesi Anda sedang terkunci karena pelanggaran. Hubungi pengawas.", 403);
     }
+    if (student.recoveryRequired) {
+      return errorResponse("RECOVERY_REQUIRED", "Sesi memerlukan pemulihan sebelum menyimpan jawaban.", 403);
+    }
     if (!["active", "disconnected"].includes(student.status)) {
       return errorResponse("EXAM_NOT_STARTED", "Peserta belum memulai ujian atau tidak lagi diizinkan mengerjakan.", 403);
     }
@@ -99,9 +102,12 @@ export async function POST(req: NextRequest) {
       await lockExamStudent(tx, student.id);
       const current = await tx.student.findFirst({
         where: { id: student.id, sessionTokenHash: student.sessionTokenHash, browserIdentityId: student.browserIdentityId },
-        select: { id: true, status: true, isLocked: true, exam: { select: { status: true, endTime: true } } },
+        select: { id: true, status: true, isLocked: true, recoveryRequired: true, exam: { select: { status: true, endTime: true } } },
       });
       if (!current) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain. Jawaban tidak tersimpan.", 409);
+      if (current.recoveryRequired) {
+        throw new AppError("RECOVERY_REQUIRED", "Sesi memerlukan pemulihan sebelum menyimpan jawaban.", 403);
+      }
       if (!["active", "disconnected"].includes(current.status) || current.isLocked || current.exam.status !== "active") {
         throw new AppError("INVALID_STATE", "Sesi tidak lagi menerima jawaban.", 409);
       }
