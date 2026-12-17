@@ -30,6 +30,9 @@ export function middleware(req: NextRequest) {
 
   // Set di response header agar client bisa trace
   response.headers.set("X-Request-ID", requestId);
+  if (/^\/api\/(auth|join|exam-session|student-history)(?:\/|$)/.test(req.nextUrl.pathname)) {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
 
   return response;
 }

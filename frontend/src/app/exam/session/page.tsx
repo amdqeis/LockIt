@@ -403,7 +403,7 @@ export default function ExamSessionPage() {
     };
   }, [flushAll]);
 
-  // Socket & Heartbeat setiap 5 detik serta saat online/fokus
+  // Socket menerima event; HTTP memperbarui kehadiran dan status sesi.
   useEffect(() => {
     if (!waiting?.student.id) return;
     const channel = io(`${socketOrigin()}/student-session`, {
@@ -412,8 +412,13 @@ export default function ExamSessionPage() {
     });
     socket.current = channel;
 
+    let heartbeatBusy = false;
+    let lastHeartbeat = 0;
+    let stopped = false;
     const heartbeat = async () => {
-      channel.emit("heartbeat");
+      if (stopped || heartbeatBusy || Date.now() - lastHeartbeat < 2000) return;
+      heartbeatBusy = true;
+      lastHeartbeat = Date.now();
       try {
         const result = await post<Heartbeat>("/api/exam-session/heartbeat");
         setOffline(false);
@@ -438,9 +443,10 @@ export default function ExamSessionPage() {
           await syncRef.current();
           if (!result.isLocked) void flushAll();
         }
-      } catch {
-        setOffline(true);
-      }
+      } catch (err) {
+        if (err instanceof ApiError && ["ALREADY_SUBMITTED", "EXAM_TIME_EXPIRED"].includes(err.code)) void syncRef.current();
+        else if (!(err instanceof ApiError && err.code === "HEARTBEAT_RETRY")) setOffline(true);
+      } finally { heartbeatBusy = false; }
     };
 
     channel.on("connect", () => {
@@ -473,9 +479,14 @@ export default function ExamSessionPage() {
     });
 
     void heartbeat();
-    const timer = setInterval(() => {
-      void heartbeat();
-    }, 5000);
+    let timer: ReturnType<typeof setTimeout>;
+    const scheduleHeartbeat = () => {
+      timer = setTimeout(async () => {
+        await heartbeat();
+        if (!stopped) scheduleHeartbeat();
+      }, 10000 + Math.random() * 3000);
+    };
+    scheduleHeartbeat();
 
     const onFocusOrOnline = () => {
       void heartbeat();
@@ -484,7 +495,8 @@ export default function ExamSessionPage() {
     window.addEventListener("online", onFocusOrOnline);
 
     return () => {
-      clearInterval(timer);
+      stopped = true;
+      clearTimeout(timer);
       window.removeEventListener("focus", onFocusOrOnline);
       window.removeEventListener("online", onFocusOrOnline);
       channel.disconnect();

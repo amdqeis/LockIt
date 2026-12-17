@@ -3,13 +3,17 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { NextRequest } from "next/server";
 
-const enabled = process.env.EDUQUAS_TEMP_DB_TEST === "1" &&
-  process.env.DATABASE_URL?.startsWith("postgresql://key@127.0.0.1:15437/");
+const enabled = process.env.EDUQUAS_TEMP_DB_TEST === "1" && (
+  process.env.DATABASE_URL?.startsWith("postgresql://key@127.0.0.1:15437/") ||
+  /^postgresql:\/\/key@localhost:55481\/eduquas_queue_test\?host=\/tmp\/eduquas-queue\.[\w-]+(?:&|$)/.test(process.env.DATABASE_URL ?? "")
+);
 
 test("scores use the five assigned questions across submission, review and exports", { skip: !enabled }, async (t) => {
   process.env.JWT_ACCESS_SECRET = "temporary-test-access";
   process.env.JWT_REFRESH_SECRET = "temporary-test-refresh";
   process.env.STUDENT_SESSION_SECRET = "temporary-test-student";
+  const { processGradingBatch } = await import("@/services/grading-queue");
+  const { GET: submissionReceipt } = await import("@/app/api/exam-session/receipt/route");
   const { prisma } = await import("@/lib/prisma");
   t.after(() => prisma.$disconnect());
   const auth = await import("@/lib/auth");
@@ -109,7 +113,11 @@ test("scores use the five assigned questions across submission, review and expor
     const saved = await answer.POST(student.request("/api/exam-session/answer", "POST", { questionId, selectedOption: "AA" }));
     assert.ok(saved.ok, await saved.text());
   }
-  const submitted = await data(await submit.POST(student.request("/api/exam-session/submit", "POST")));
+  const queued = await data(await submit.POST(student.request("/api/exam-session/submit", "POST")));
+  assert.equal(queued.gradingStatus, "queued");
+  assert.equal(queued.score, null);
+  await processGradingBatch();
+  const submitted = await data(await submissionReceipt(student.request("/api/exam-session/receipt", "GET")));
 
   await t.test("submission, monitoring, review and exam CSV agree on 50 out of 50", async () => {
     assert.equal(submitted.score, 100);
@@ -169,7 +177,11 @@ test("scores use the five assigned questions across submission, review and expor
     }
     // Existing data can include an answer outside the saved assignment.
     await prisma.answer.create({ data: { studentId: second.id, questionId: outside, selectedOption: "AA", isCorrect: true } });
-    const submitted = await data(await submit.POST(second.request("/api/exam-session/submit", "POST")));
+    const queued = await data(await submit.POST(second.request("/api/exam-session/submit", "POST")));
+    assert.equal(queued.gradingStatus, "queued");
+    assert.equal(queued.score, null);
+    await processGradingBatch();
+    const submitted = await data(await submissionReceipt(second.request("/api/exam-session/receipt", "GET")));
     assert.deepEqual([submitted.score, submitted.pendingManualCount], [20, 1]);
     const url = `/api/dashboard/results?examId=${exam.id}`;
     const csv = await results.GET(teacherRequest(`${url}&format=csv`));
@@ -248,7 +260,11 @@ test("scores use the five assigned questions across submission, review and expor
         const score = Math.round(earned * 1000 / total) / 10;
         if (participant === first && expectedScore !== null) assert.equal(score, expectedScore);
         expected.set(participant.id, score);
-        const submitted = await data(await submit.POST(participant.request("/api/exam-session/submit", "POST")));
+        const queued = await data(await submit.POST(participant.request("/api/exam-session/submit", "POST")));
+        assert.equal(queued.gradingStatus, "queued");
+        assert.equal(queued.score, null);
+        await processGradingBatch();
+        const submitted = await data(await submissionReceipt(participant.request("/api/exam-session/receipt", "GET")));
         assert.equal(submitted.score, score);
         const record = await prisma.student.findUniqueOrThrow({ where: { id: participant.id } });
         const review = await buildStudentReview({ ...record, exam: active });

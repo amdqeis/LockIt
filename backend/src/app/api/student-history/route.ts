@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { calculateScore } from "@/services/score-calculation";
+import { readAttemptGrade } from "@/services/grading";
+import { gradingSummarySelect, isAutoGradingPending } from "@/services/grading-queue";
 import { authenticateStudent } from "@/lib/middleware/auth";
 import { AppError } from "@/lib/errors";
 import { errorResponse, successResponse } from "@/lib/response";
 import { associateStudentWithBrowser, findBrowserIdentity } from "@/lib/browser-identity";
 import { canResumeStudent } from "@/lib/proctoring-events";
-import { applyAssignmentToQuestions, parseStudentAssignment } from "@/lib/student-assignment";
 
 const PAGE_SIZE = 20;
 
@@ -68,6 +68,7 @@ export async function GET(req: NextRequest) {
                 questions: { select: { id: true, type: true, points: true, correctAnswer: true, options: true } },
               },
             },
+            gradingJob: { select: gradingSummarySelect },
             answers: { select: { questionId: true, isCorrect: true, selectedOption: true } },
           },
         },
@@ -90,8 +91,7 @@ export async function GET(req: NextRequest) {
       let score: number | null = null;
       let pendingManualCount = 0;
       if (student.status === "submitted" && showScoreToStudent) {
-        const assigned = applyAssignmentToQuestions(student.exam.questions, parseStudentAssignment(student.assignedQuestions));
-        const calculated = calculateScore(assigned, student.answers);
+        const calculated = readAttemptGrade(student, student.exam.questions);
         score = calculated.finalScore;
         pendingManualCount = calculated.pendingManualCount;
       }
@@ -115,7 +115,8 @@ export async function GET(req: NextRequest) {
         score,
         ...(showScoreToStudent ? { pendingManualCount } : {}),
         canResume,
-        canReview: student.status === "submitted" && allowAnswerReview,
+        gradingStatus: student.gradingJob?.status,
+        canReview: student.status === "submitted" && allowAnswerReview && !isAutoGradingPending(student.gradingJob),
       };
     });
 

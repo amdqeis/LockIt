@@ -20,10 +20,15 @@ export async function POST(
       return errorResponse("NOT_FOUND", "Peringatan tidak ditemukan", 404);
     }
 
-    const updated = await prisma.warning.update({
-      where: { id: wid },
-      data: { isRead: true },
-    });
+    const updated = await prisma.$transaction(async tx => {
+      const current = await tx.student.findUniqueOrThrow({ where: { id: student.id } });
+      if (current.sessionTokenHash !== student.sessionTokenHash || current.browserIdentityId !== student.browserIdentityId) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain.", 409);
+      if (student.browserIdentityId) {
+        const lease = await tx.studentBrowserLease.findUnique({ where: { nisn: student.nisn }, select: { ownerBrowserId: true } });
+        if (!lease || lease.ownerBrowserId !== student.browserIdentityId) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain.", 409);
+      }
+      return tx.warning.update({ where: { id: wid, studentId: student.id }, data: { isRead: true } });
+    }, { isolationLevel: "Serializable" });
 
     // Notify teacher dashboard that warning was acknowledged
     const io = (globalThis as any).io;

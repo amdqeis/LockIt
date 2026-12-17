@@ -29,6 +29,10 @@ export async function buildStudentReview(student: ReviewStudent) {
   if (settings.allow_answer_review !== true) {
     throw new AppError("FORBIDDEN", "Pengawas tidak mengizinkan review jawaban untuk ujian ini", 403);
   }
+  const job = await prisma.gradingJob.findUnique({ where: { studentId: student.id }, select: { status: true } });
+  if (job && job.status !== "completed") {
+    throw new AppError("GRADING_PENDING", "Review tersedia setelah penilaian otomatis selesai.", 409);
+  }
 
   const showScoreToStudent = settings.show_score_to_student !== false;
   let assignedQuestionsRaw = student.assignedQuestions;

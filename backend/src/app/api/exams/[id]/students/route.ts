@@ -3,7 +3,8 @@ import { authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
-import { calculateScore } from "@/services/score-calculation";
+import { readAttemptGrade } from "@/services/grading";
+import { gradingSummarySelect } from "@/services/grading-queue";
 import { parseStudentAssignment, applyAssignmentToQuestions } from "@/lib/student-assignment";
 import { z } from "zod";
 
@@ -43,11 +44,15 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
           violationCycleCount: true,
           recoveryRequired: true,
           assignedQuestions: true,
+          gradingJob: { select: gradingSummarySelect },
           ipAddress: true,
           acceptedAt: true,
           kickedAt: true,
           kickReason: true,
           joinedAt: true,
+          browserHeartbeatAt: true,
+          takeoverRequestedAt: true,
+          takeoverApprovedUntil: true,
           submittedAt: true,
           answers: {
             select: {
@@ -81,7 +86,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         (a) => assignedIds.has(a.questionId) && a.selectedOption !== null && a.selectedOption.trim() !== ""
       ).length;
 
-      const grading = s.status === "submitted" ? calculateScore(studentQuestions, s.answers) : null;
+      const grading = s.status === "submitted" ? readAttemptGrade(s, questions) : null;
 
       return {
         id: s.id,
@@ -97,6 +102,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         kickedAt: s.kickedAt,
         kickReason: s.kickReason,
         joinedAt: s.joinedAt,
+        browserHeartbeatAt: s.browserHeartbeatAt,
+        takeoverRequestedAt: s.takeoverRequestedAt,
+        takeoverApprovedUntil: s.takeoverApprovedUntil,
         submittedAt: s.submittedAt,
         answeredCount,
         totalQuestions: studentQuestions.length,

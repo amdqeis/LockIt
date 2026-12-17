@@ -29,7 +29,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       cell(s.nisn),
       s.status === "submitted" && !s.pendingManualCount ? s.finalScore : "",
       s.violationCount,
-      cell(s.status),
+      cell(s.gradingStatus === "failed" ? "Penilaian gagal" : s.finalScore === null ? "Menunggu penilaian" : s.status),
       cell(s.submittedAt ? s.submittedAt.toISOString() : "Belum mengumpulkan"),
       s.pendingManualCount,
     ]);

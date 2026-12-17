@@ -315,7 +315,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       // Soft delete: status -> archived
       await prisma.exam.update({
         where: { id },
-        data: { status: "archived" },
+        data: { status: "archived", accessCode: null },
       });
       return successResponse({ message: "Ujian berhasil diarsipkan", archived: true });
     }

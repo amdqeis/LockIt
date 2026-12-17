@@ -19,7 +19,7 @@ type Detail = {
   summary?: {
     totalPoints: number;
     earnedPoints: number;
-    finalScore: number;
+    finalScore: number | null;
     correctCount: number;
     pendingManualCount: number;
     totalQuestions: number;
@@ -44,7 +44,7 @@ type Detail = {
 type ResultPage = {
   exams: ResultExam[];
   attempts: { exam: ResultExam; student: ResultStudent }[];
-  students: { nisn: string; name: string; scores: Record<string, { finalScore: number; pendingManualCount: number }> }[];
+  students: { nisn: string; name: string; scores: Record<string, { finalScore: number | null; pendingManualCount: number }> }[];
   page: number;
   total: number;
   totalPages: number;
@@ -599,10 +599,10 @@ export function Results() {
                             <small>{exam.subjectName || "—"}</small>
                           </td>
                           <td>
-                            <strong>{student.pendingManualCount ? "—" : student.finalScore}</strong>
+                            <strong>{student.pendingManualCount || student.finalScore === null ? "—" : student.finalScore}</strong>
                           </td>
                           <td>
-                            {student.pendingManualCount
+                            {student.finalScore === null ? "Nilai belum tersedia" : student.pendingManualCount
                               ? "Menunggu koreksi"
                               : exam.passingScore == null
                               ? "Selesai"
@@ -668,9 +668,9 @@ export function Results() {
                         {exam.title}
                         <small>{exam.className || "—"} · {exam.academicYear || "—"} · {exam.semester || "—"}</small>
                       </td>
-                      <td>{student.pendingManualCount ? "—" : student.finalScore}</td>
+                      <td>{student.pendingManualCount || student.finalScore === null ? "—" : student.finalScore}</td>
                       <td>
-                        {student.pendingManualCount
+                        {student.finalScore === null ? "Nilai belum tersedia" : student.pendingManualCount
                           ? "Menunggu penilaian"
                           : exam.passingScore == null
                           ? "Final"
@@ -696,7 +696,7 @@ export function Results() {
                         const score = student.scores[exam.id];
                         return (
                           <td key={exam.id}>
-                            {!score ? "—" : score.pendingManualCount ? "Menunggu penilaian" : score.finalScore}
+                            {!score ? "—" : score.pendingManualCount || score.finalScore === null ? "Menunggu penilaian" : score.finalScore}
                           </td>
                         );
                       })}

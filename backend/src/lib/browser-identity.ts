@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 export const BROWSER_IDENTITY_COOKIE = "studentBrowser";
 export const BROWSER_IDENTITY_TTL_SECONDS = 60 * 60 * 24 * 180;
 
-function hashBrowserToken(token: string): string {
+export function hashBrowserToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 

@@ -1,89 +1,61 @@
 import { NextRequest } from "next/server";
 import { authenticateStudent } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
-import { autoGradeStudent } from "@/services/grading";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { collectBoundExamStudent, lockExamStudent, receiptJobSelect, submissionReceipt } from "@/services/exam-submission";
+
+function notifySubmission(examId: string, studentId: string, studentName: string, submittedAt: string | null) {
+  try {
+    (globalThis as any).io?.of("/teacher-dashboard").to(`exam:${examId}`).emit("student_submitted", {
+      studentId, studentName, status: "submitted", submittedAt,
+    });
+  } catch {
+    // A failed notification does not invalidate a committed submission.
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
-    const { student } = await authenticateStudent(req);
-    const exam = student.exam;
-
-    if (student.status === "submitted") {
-      return errorResponse("ALREADY_SUBMITTED", "Ujian telah selesai dikumpulkan sebelumnya", 400);
+    const collected = await collectBoundExamStudent(req);
+    if (collected) {
+      const receipt = submissionReceipt({ ...collected, exam: { title: collected.title, settings: collected.settings } }, {
+        status: "queued", finalScore: null, pendingManualCount: null,
+      });
+      notifySubmission(collected.examId, collected.id, collected.name, receipt.submittedAt);
+      return successResponse(receipt, 200, { "Cache-Control": "private, no-store" });
     }
-    if (!["active", "disconnected"].includes(student.status)) return errorResponse("EXAM_NOT_STARTED", "Peserta belum memulai ujian atau tidak lagi diizinkan mengumpulkan.", 403);
-    if (student.isLocked) return errorResponse("STUDENT_LOCKED", "Sesi Anda terkunci. Hubungi pengawas.", 403);
-
-    const now = new Date();
-
-    // 1. Update Student status to submitted
-    const updatedStudent = await prisma.student.updateMany({
-      where: { id: student.id, status: { in: ["active", "disconnected"] }, isLocked: false },
-      data: {
-        status: "submitted",
-        submittedAt: now,
-      },
-    });
-    if (!updatedStudent.count) return errorResponse("INVALID_STATE", "Sesi berubah atau ujian sudah dikumpulkan", 409);
-
-    // 2. Trigger auto-grading for this student immediately (RISK-14)
-    let scoreSummary = null;
-    try {
-      scoreSummary = await autoGradeStudent(student.id);
-    } catch (gradeErr) {
-      console.error(`Auto-grading failed for student ${student.id}:`, gradeErr);
-    }
-
-    // 3. Notify Teacher dashboard via Socket.IO if available
-    const io = (globalThis as any).io;
-    if (io) {
-      try {
-        const answeredCount = await prisma.answer.count({
-          where: {
-            studentId: student.id,
-            selectedOption: { not: null },
-            NOT: { selectedOption: "" },
-          },
-        });
-
-        io.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_submitted", {
-          studentId: student.id,
-          name: student.name,
-          nisn: student.nisn,
-          submittedAt: now.toISOString(),
-          score: scoreSummary?.finalScore ?? null,
-          pendingManualCount: scoreSummary?.pendingManualCount ?? null,
-          answeredCount,
-        });
-      } catch (socketErr) {
-        console.error("Socket emit failed on student submit:", socketErr);
+    const { student } = await authenticateStudent(req, { skipSubmittedCheck: true });
+    const { receipt, changed } = await prisma.$transaction(async tx => {
+      await lockExamStudent(tx, student.id);
+      const current = await tx.student.findUnique({
+        where: { id: student.id },
+        include: { exam: { select: { id: true, title: true, settings: true, status: true } }, gradingJob: { select: receiptJobSelect } },
+      });
+      if (!current || current.sessionTokenHash !== student.sessionTokenHash || current.browserIdentityId !== student.browserIdentityId) {
+        throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah berpindah.", 409);
       }
-    }
+      if (current.status === "submitted") return { receipt: submissionReceipt(current, current.gradingJob), changed: false };
+      if (!["active", "disconnected"].includes(current.status) || current.exam.status !== "active") {
+        throw new AppError("EXAM_NOT_STARTED", "Peserta tidak dapat mengumpulkan pada status ujian ini.", 403);
+      }
+      if (current.isLocked) throw new AppError("STUDENT_LOCKED", "Sesi Anda terkunci. Hubungi pengawas.", 403);
+      if (current.browserIdentityId) {
+        const lease = await tx.studentBrowserLease.findUnique({ where: { nisn: current.nisn }, select: { ownerBrowserId: true, studentId: true } });
+        if (lease?.ownerBrowserId !== current.browserIdentityId || lease.studentId !== current.id) {
+          throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah berpindah.", 409);
+        }
+      }
+      const [{ submittedAt }] = await tx.$queryRaw<{ submittedAt: Date }[]>`SELECT clock_timestamp() AS "submittedAt"`;
+      await tx.student.update({ where: { id: current.id }, data: { status: "submitted", submittedAt } });
+      const job = await tx.gradingJob.upsert({ where: { studentId: current.id }, create: { studentId: current.id }, update: {}, select: receiptJobSelect });
+      return { receipt: submissionReceipt({ ...current, submittedAt }, job), changed: true };
+    }, { maxWait: 15_000, timeout: 10_000 });
 
-    const examSettings = (typeof exam.settings === "object" && exam.settings !== null ? exam.settings : {}) as any;
-    const showScoreToStudent = examSettings.show_score_to_student !== false;
-    const allowAnswerReview = examSettings.allow_answer_review === true;
-
-    const response = successResponse({
-      message: "Ujian berhasil dikumpulkan. Terima kasih telah mengerjakan!",
-      studentId: student.id,
-      submittedAt: now.toISOString(),
-      showScoreToStudent,
-      allowAnswerReview,
-      ...(showScoreToStudent && scoreSummary ? { score: scoreSummary.finalScore, pendingManualCount: scoreSummary.pendingManualCount } : {}),
-    });
-
-    // Pertahankan cookie studentSession agar request berikutnya (dan halaman /exam/done)
-    // dapat mendeteksi via JWT bahwa siswa sudah menyelesaikan ujian ini (status: submitted)
-    // dan menolak akses ulang ke pengerjaan soal.
-
-    return response;
-  } catch (err: any) {
-    if (err instanceof AppError) {
-      return errorResponse(err.code, err.message, err.statusCode, err.details);
-    }
+    if (changed) notifySubmission(student.examId, student.id, student.name, receipt.submittedAt);
+    return successResponse(receipt, 200, { "Cache-Control": "private, no-store" });
+  } catch (err: unknown) {
+    if (err instanceof AppError) return errorResponse(err.code, err.message, err.statusCode, err.details);
     return errorResponse("INTERNAL_SERVER_ERROR", safeErrorMessage(err, "Gagal mengumpulkan ujian"), 500);
   }
 }

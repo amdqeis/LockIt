@@ -34,6 +34,11 @@ export async function POST(req: NextRequest) {
       const current = await tx.student.findUniqueOrThrow({
         where: { id: student.id },
       });
+      if (current.sessionTokenHash !== student.sessionTokenHash || current.browserIdentityId !== student.browserIdentityId) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain.", 409);
+      if (student.browserIdentityId) {
+        const lease = await tx.studentBrowserLease.findUnique({ where: { nisn: student.nisn }, select: { ownerBrowserId: true } });
+        if (!lease || lease.ownerBrowserId !== student.browserIdentityId) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain.", 409);
+      }
 
       // Supervisor lock has absolute precedence: recovery endpoint cannot unlock it.
       if (current.isLocked) {

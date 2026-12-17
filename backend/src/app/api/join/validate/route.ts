@@ -7,9 +7,9 @@ import { checkAdmissionIdentity, checkAdmissionNetwork, recordAdmissionFailure }
 import { findBrowserIdentity } from "@/lib/browser-identity";
 import { createRequestLogger } from "@/lib/logger";
 
-// GET /api/join/validate?code=ABC123
-// Digunakan oleh halaman / untuk memvalidasi kode ujian sebelum siswa mengisi nama + NISN.
-export async function GET(req: NextRequest) {
+// POST /api/join/validate
+// Memvalidasi kode dan kecocokan NISN dengan daftar siswa kelas tanpa menaruh NISN di URL.
+export async function POST(req: NextRequest) {
   const log = createRequestLogger(req.headers.get("x-request-id") ?? undefined);
   try {
     const clientIp = getClientIp(req.headers);
@@ -17,11 +17,13 @@ export async function GET(req: NextRequest) {
     const networkLimit = checkAdmissionNetwork(clientIp, "validate");
     if (networkLimit) return networkLimit;
 
-    const code = req.nextUrl.searchParams.get("code");
-    const normalizedCode = code?.trim() ?? "";
-    if (!/^[A-Za-z0-9]{6}$/.test(normalizedCode)) {
-      return recordAdmissionFailure(clientIp, errorResponse("INVALID_CODE", "Kode ujian harus terdiri dari 6 karakter huruf atau angka.", 400));
+    const body = await req.json().catch(() => null);
+    const normalizedCode = typeof body?.code === "string" ? body.code.trim() : "";
+    const nisn = typeof body?.nisn === "string" ? body.nisn.trim() : "";
+    if (!/^\d{6}$/.test(normalizedCode)) {
+      return recordAdmissionFailure(clientIp, errorResponse("INVALID_CODE", "Kode ujian harus terdiri dari 6 angka.", 400));
     }
+    if (!/^\d{10}$/.test(nisn)) return errorResponse("INVALID_NISN", "NISN harus terdiri dari 10 angka.", 400);
 
     const browser = await findBrowserIdentity(req);
     if (browser) {
@@ -37,12 +39,17 @@ export async function GET(req: NextRequest) {
         status: true,
         durationMinutes: true,
         endTime: true,
+        classroomId: true,
+        classroom: { select: { name: true, isArchived: true } },
       },
     });
 
     if (!exam) {
       return recordAdmissionFailure(clientIp, errorResponse("EXAM_NOT_FOUND", "Kode ujian tidak ditemukan", 404));
     }
+
+    const rosterEntry = exam.classroomId ? await prisma.classroomStudent.findUnique({ where: { classroomId_nisn: { classroomId: exam.classroomId, nisn } }, select: { name: true } }) : null;
+    if (!rosterEntry || exam.classroom?.isArchived) return errorResponse("STUDENT_NOT_ENROLLED", "NISN tidak terdaftar pada kelas untuk kode ujian ini.", 403);
 
     if (exam.status === "ended" || exam.status === "archived") {
       return errorResponse("EXAM_ENDED", "Ujian telah berakhir", 410);
@@ -78,15 +85,26 @@ export async function GET(req: NextRequest) {
 
     log.info("Validate code success", { examId: exam.id, status: exam.status });
 
+    const browserStudent = await prisma.student.findFirst({
+      where: { nisn, status: { in: ["waiting", "accepted", "active", "disconnected"] }, browserIdentityId: { not: null } },
+      orderBy: { browserHeartbeatAt: "desc" },
+      select: { id: true, examId: true, browserIdentityId: true, browserHeartbeatAt: true },
+    });
+    const sameBrowser = !!browser && browserStudent?.browserIdentityId === browser.id;
+    const activeElsewhere = !!browserStudent && !sameBrowser && !!browserStudent.browserHeartbeatAt && browserStudent.browserHeartbeatAt.getTime() > now.getTime() - 60_000;
+
     return successResponse({
       exam: {
+        id: exam.id,
         title: exam.title,
         status: exam.status,
         durationMinutes: exam.durationMinutes,
         endTime: exam.endTime?.toISOString() ?? null,
         serverTime: now.toISOString(),
       },
-    });
+      student: { name: rosterEntry.name, classroomName: exam.classroom?.name || "" },
+      session: activeElsewhere ? { state: "active_elsewhere" } : browserStudent && !sameBrowser ? { state: "saved_elsewhere" } : { state: "available" },
+    }, 200, { "Cache-Control": "private, no-store" });
   } catch (err: any) {
     log.error("Validate code error", { err });
     return errorResponse("INTERNAL_SERVER_ERROR", "Gagal memvalidasi kode ujian", 500);

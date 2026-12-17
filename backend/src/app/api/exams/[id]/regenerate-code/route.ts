@@ -40,3 +40,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return errorResponse("INTERNAL_SERVER_ERROR", safeErrorMessage(err, "Gagal mengubah kode akses"), 500);
   }
 }
+
+export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    await authenticateTeacher(req);
+    const { id } = await params;
+    const body = await req.json().catch(() => null);
+    const accessCode = typeof body?.accessCode === "string" ? body.accessCode.trim() : "";
+    if (!/^\d{6}$/.test(accessCode)) return errorResponse("VALIDATION_ERROR", "Kode ujian harus terdiri dari 6 angka.", 400);
+    const exam = await prisma.exam.findUnique({ where: { id }, select: { status: true } });
+    if (!exam) return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
+    if (!["draft", "active"].includes(exam.status)) return errorResponse("INVALID_STATE", "Kode ujian selesai tidak dapat diubah", 409);
+    const collision = await prisma.exam.findUnique({ where: { accessCode }, select: { id: true } });
+    if (collision && collision.id !== id) return errorResponse("CODE_IN_USE", "Kode sudah digunakan ujian lain. Pilih angka lain.", 409);
+    const updated = await prisma.exam.update({ where: { id }, data: { accessCode } });
+    return successResponse({ accessCode: updated.accessCode, message: "Kode ujian berhasil diperbarui" });
+  } catch (err) {
+    if (err instanceof AppError) return errorResponse(err.code, err.message, err.statusCode, err.details);
+    return errorResponse("INTERNAL_SERVER_ERROR", safeErrorMessage(err, "Gagal mengubah kode ujian"), 500);
+  }
+}

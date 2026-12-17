@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { databaseIsEmpty, hash, migrations, prisma } from "./migration-guard.mjs";
 
 // This snapshot may only initialize a new, completely empty database.
-const schemaHash = "b20c2eee3cb1564a4907451bd4d0661ab039c1cce39b027c66373df3451da45d";
+const schemaHash = "a30649977ab6d1cf0803a08cb4a10642e3ad856447a1e22b92a3c82b4e2143ea";
 const prismaCli = createRequire(import.meta.url).resolve("prisma/build/index.js");
 const baseline = [
   ["20261027_rename_session_token_to_hash", "b70d42aca88198a1b75c6c01a0562c9a1de3c06a1df580ab4e3945da2b7e9045"],
@@ -19,6 +19,7 @@ const baseline = [
   ["20261125_background_grading", "9fc25f831300b60700497b63eede744821f1d41a7eef374d61f6ff0912828445"],
   ["20261126_answer_write_revision", "04f4a60f9516f36353b3f66e95d758e07415686f41dcbc5305e991c7600d68c0"],
   ["20261215_bank_xml_import_target", "2a09dbb97ddcbefd55d920cba34c007a6c4148c47caf22d0d41d3c8eb27af18d"],
+  ["20261216_class_rosters_and_session_handoff", "e92311fbc6013bed6b0c5c68708c3ce3abeefa179a14b32a210708017e21fca9"],
 ];
 function run(...args) {
   const result = spawnSync(process.execPath, [prismaCli, ...args], { stdio: "inherit", env: process.env });

@@ -31,6 +31,7 @@ async function setup(browser, options = {}) {
   const items = options.many ? Array.from({ length: 25 }, (_, index) => ({ ...questions[0], id: `many-${index}`, orderIndex: index })) : questions;
   const state = { locked: !!options.locked, online: true };
   let submitted = false;
+  let receiptReads = 0;
   const end = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url());
@@ -44,6 +45,15 @@ async function setup(browser, options = {}) {
     if (url.pathname === '/api/exam-session/answer') { if (state.locked) return route.fulfill({ status: 423, json: { success: false, error: { code: 'STUDENT_LOCKED', message: 'Ujian terkunci.' } } }); const body = route.request().postDataJSON(); saved[body.questionId] = body.selectedOption; return route.fulfill({ json: { success: true, data: { selectedOption: body.selectedOption } } }); }
     if (url.pathname === '/api/exam-session/heartbeat') return route.fulfill({ json: { success: true, data: { isLocked: state.locked, isExamActive: true, serverTime: now, warning: null } } });
     if (url.pathname === '/api/exam-session/submit') { submitted = true; return route.fulfill({ json: { success: true, data: {} } }); }
+    if (url.pathname === '/api/exam-session/receipt') {
+      const queued = receiptReads++ === 0;
+      return route.fulfill({ json: { success: true, data: {
+        studentId: 'student-1', studentName: 'Siswa Uji', status: 'submitted',
+        gradingStatus: queued ? 'queued' : 'completed', score: queued || options.showScore === false ? null : 85,
+        pendingManualCount: queued || options.showScore === false ? undefined : 1,
+        canReview: !queued && options.canReview !== false, exam: { title: 'Ujian matematika' },
+      } } });
+    }
     return route.fulfill({ json: { success: true, data: { items: [], nextCursor: null } } });
   });
   await page.route('**/uploads/exams/**', route => route.fulfill({ status: 200, contentType: 'image/png', body: image }));
@@ -118,6 +128,7 @@ async function setup(browser, options = {}) {
     await page.waitForURL('**/exam/done?studentId=*');
     assert.equal(isSubmitted(), true);
     await page.getByRole('heading',{name:'Ujian selesai'}).waitFor();
+    await page.getByText('Nilai sedang diproses.').waitFor();
     await page.getByText('Nilai Anda').waitFor();
     await page.getByText('Sebagian jawaban masih menunggu penilaian guru.').waitFor();
     await page.getByRole('link',{name:'Review jawaban'}).click();
@@ -157,6 +168,7 @@ async function setup(browser, options = {}) {
       await scenario.page.getByRole('button',{name:'Ya, kumpulkan'}).click();
       await scenario.page.waitForURL('**/exam/done?studentId=*');
       await scenario.page.getByRole('heading',{name:'Ujian matematika'}).waitFor();
+      await scenario.page.getByText('Nilai sedang diproses.').waitFor({ state: 'hidden' });
       assert.equal(await scenario.page.getByText('Nilai Anda').count(), permissions.showScore ? 1 : 0);
       assert.equal(await scenario.page.getByRole('link',{name:'Review jawaban'}).count(), permissions.canReview ? 1 : 0);
       if (permissions.canReview) {

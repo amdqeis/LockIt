@@ -53,6 +53,6 @@ export default function LoginPage() {
       {error && <p className="staff-error" role="alert">{error}</p>}
       <MotionButton className="staff-primary" disabled={busy}>{busy ? "Memproses…" : "Masuk"}</MotionButton>
     </form>
-    <Link href="/">Bukan guru? Masukkan kode ujian</Link>
+    <Link className="entry-switch-link" href="/">Bukan guru? Masukkan kode ujian</Link>
   </motion.div></main>;
 }

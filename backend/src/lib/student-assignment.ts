@@ -57,13 +57,13 @@ export async function ensureStudentAssignment(student: {
     id: string;
     settings: unknown;
   };
-}): Promise<StudentAssignment> {
+}, loadedQuestions?: { id: string; options: unknown }[]): Promise<StudentAssignment> {
   const parsed = parseStudentAssignment(student.assignedQuestions);
   if (parsed && parsed.questionIds.length > 0) {
     return parsed;
   }
 
-  const allQuestions = await prisma.question.findMany({
+  const allQuestions = loadedQuestions ?? await prisma.question.findMany({
     where: { examId: student.exam.id },
     orderBy: { orderIndex: "asc" },
   });

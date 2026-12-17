@@ -70,7 +70,7 @@ model Exam {
   teacherId       String     @map("teacher_id")
   title           String
   description     String?
-  accessCode      String     @unique @map("access_code")
+  accessCode      String?    @unique @map("access_code")
   durationMinutes Int        @map("duration_minutes")
   status          ExamStatus @default(draft)
   violationPolicy Json       @default("{\"max_violations\": 3, \"action\": \"lock\", \"notify_student\": false}") @map("violation_policy")
@@ -158,6 +158,7 @@ model Classroom {
 
   gradeLevel     GradeLevel @relation(fields: [gradeLevelId], references: [id], onDelete: Restrict)
   exams          Exam[]
+  students       ClassroomStudent[]
 
   @@unique([gradeLevelId, normalizedName])
   @@index([isArchived])
@@ -299,6 +300,11 @@ model Student {
   assignedQuestions Json?         @map("assigned_questions")
   ipAddress         String?       @map("ip_address")
   userAgent         String?       @map("user_agent")
+  browserIdentityId String?       @map("browser_identity_id")
+  browserHeartbeatAt DateTime?    @map("browser_heartbeat_at") @db.Timestamptz
+  takeoverBrowserId String?       @map("takeover_browser_id")
+  takeoverRequestedAt DateTime?   @map("takeover_requested_at") @db.Timestamptz
+  takeoverApprovedUntil DateTime? @map("takeover_approved_until") @db.Timestamptz
   joinedAt          DateTime      @default(now()) @map("joined_at") @db.Timestamptz
   acceptedAt        DateTime?     @map("accepted_at") @db.Timestamptz
   kickedAt          DateTime?     @map("kicked_at") @db.Timestamptz
@@ -377,6 +383,35 @@ model BrowserIdentity {
   students BrowserStudent[]
 
   @@map("browser_identities")
+}
+
+model ClassroomStudent {
+  id          String   @id @default(uuid())
+  classroomId String   @map("classroom_id")
+  nisn        String
+  name        String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  classroom Classroom @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+
+  @@unique([classroomId, nisn])
+  @@index([nisn])
+  @@map("classroom_students")
+}
+
+model StudentBrowserLease {
+  nisn              String   @id
+  ownerBrowserId    String   @map("owner_browser_id")
+  studentId         String?  @map("student_id")
+  lastHeartbeatAt   DateTime @map("last_heartbeat_at") @db.Timestamptz
+  transferBrowserId String?  @map("transfer_browser_id")
+  transferRequestedAt DateTime? @map("transfer_requested_at") @db.Timestamptz
+  transferApprovedUntil DateTime? @map("transfer_approved_until") @db.Timestamptz
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([studentId])
+  @@map("student_browser_leases")
 }
 
 model BrowserStudent {

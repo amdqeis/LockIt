@@ -143,6 +143,7 @@ export function Monitoring() {
   const [showLobbyPopup, setShowLobbyPopup] = useState(true);
   const [liveFeed, setLiveFeed] = useState<FeedItem[]>([]);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
 
   const [action, setAction] = useState<Action | null>(null);
   const [reason, setReason] = useState("");
@@ -155,6 +156,17 @@ export function Monitoring() {
   const [studentPages, setStudentPages] = useState(0);
   const [studentTotal, setStudentTotal] = useState(0);
   const studentRequest = useRef(0);
+
+  async function approveBrowserTransfer() {
+    if (!student?.takeoverRequestedAt || !id) return;
+    setTakeoverBusy(true);
+    try {
+      await staffSend(`/api/exams/${id}/students/${student.id}/takeover`, "POST", { requestedAt: student.takeoverRequestedAt });
+      await load();
+      setError("");
+    } catch (err) { setError(message(err)); }
+    finally { setTakeoverBusy(false); }
+  }
 
   const loadList = useCallback(async () => {
     const request = ++listRequest.current;
@@ -272,6 +284,7 @@ export function Monitoring() {
       setSnapshot(s);
       setClockOffset(Date.parse(s.serverTime) - Date.now());
       setStudents(data.students);
+      setStudent(current => current ? data.students.find(item => item.id === current.id) || current : null);
       setStudentPages(data.totalPages);
       setStudentTotal(data.totalStudents);
       setError("");
@@ -409,13 +422,18 @@ export function Monitoring() {
 
     const events = [
       "student_joined_waiting",
-      "student_answer_progress",
+      "student_submitted",
+      "grading_updated",
       "student_unlocked",
       "student_recovered",
       "exam_started",
       "exam_ended",
     ];
     events.forEach((event) => socket.on(event, refresh));
+    socket.on("student_answer_progress", (update: { studentId: string; answeredCount: number }) => {
+      setStudents(previous => previous.map(row => row.id === update.studentId ? { ...row, answeredCount: update.answeredCount } : row));
+      setStudent(previous => previous?.id === update.studentId ? { ...previous, answeredCount: update.answeredCount } : previous);
+    });
 
     return () => {
       window.clearTimeout(initial);
@@ -1540,6 +1558,11 @@ export function Monitoring() {
             ) : (
               <>
                 <div className="staff-action-wrap">
+                  {now > 0 && student.takeoverRequestedAt && (!student.takeoverApprovedUntil || Date.parse(student.takeoverApprovedUntil) <= now) && now - Date.parse(student.browserHeartbeatAt || student.takeoverRequestedAt) >= 60_000 && (
+                    <MotionButton disabled={takeoverBusy} onClick={() => void approveBrowserTransfer()}>
+                      {takeoverBusy ? "Menyetujui…" : "Setujui pindah browser"}
+                    </MotionButton>
+                  )}
                   {student.status === "waiting" && (
                     <>
                       <MotionButton onClick={() => setAction("accept")}>Setujui</MotionButton>

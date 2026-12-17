@@ -1,5 +1,4 @@
 import { prisma } from "@/lib/prisma";
-import { autoGradeExam } from "@/services/grading";
 import { logger } from "@/lib/logger";
 
 // In-memory registry of scheduled auto-end timers
@@ -39,40 +38,22 @@ export function cancelExamAutoEnd(examId: string) {
 
 export async function executeExamEnd(examId: string, ioInstance?: any) {
   const now = new Date();
-
-  // 1. Update Exam status to 'ended'
-  await prisma.exam.update({
-    where: { id: examId },
-    data: { status: "ended" },
-  });
-
-  // 2. Kumpulkan hanya peserta yang sudah memulai; jangan hidupkan kembali peserta yang dikeluarkan.
-  const unsubmittedStudents = await prisma.student.findMany({
-    where: {
-      examId,
-      status: { in: ["active", "disconnected"] },
-    },
-  });
-
-  if (unsubmittedStudents.length > 0) {
-    await prisma.student.updateMany({
-      where: {
-        examId,
-        status: { in: ["active", "disconnected"] },
-      },
-      data: {
-        status: "submitted",
-        submittedAt: now,
-      },
+  await prisma.$transaction(async tx => {
+    const changed = await tx.exam.updateMany({
+      where: { id: examId, status: "active" },
+      data: { status: "ended", accessCode: null },
     });
-  }
-
-  // 3. Trigger auto-grading batch for all students in the exam
-  try {
-    await autoGradeExam(examId);
-  } catch (gradeErr) {
-    logger.error(`Auto-grading failed`, { examId, err: String(gradeErr) });
-  }
+    if (!changed.count) return;
+    await tx.$executeRaw`
+      WITH collected AS (
+        UPDATE students SET status = 'submitted', submitted_at = clock_timestamp()
+        WHERE exam_id = ${examId} AND status IN ('active', 'disconnected')
+        RETURNING id
+      )
+      INSERT INTO grading_jobs (student_id) SELECT id FROM collected
+      ON CONFLICT (student_id) DO NOTHING
+    `;
+  }, { timeout: 30_000 });
 
   // 4. Broadcast to Socket.IO if available
   if (ioInstance) {

@@ -42,3 +42,53 @@
 - Perbaikan Wawasan: overview memakai jumlah soal per peserta; paket Acak sekali dibuang saat input berubah dan divalidasi ulang oleh API.
 - Jawaban pada soal lama memakai label yang tampil saat ID pilihan lain bertabrakan. Validasi bank menolak benturan baru.
 - Sebanyak 32 tes backend dan type-check kedua aplikasi lulus. Chromium dengan API simulasi menampilkan 5 soal dan mengirim tepat 5 ID setelah jumlah dan kandidat diubah. Perbaikan belum dideploy.
+- Alur siswa diperbarui: NISN lebih dulu, lalu kode enam digit; nama dan kelas dicocokkan dari roster kelas sebelum persetujuan pengawas.
+- Roster kelas mendukung tambah/hapus manual dan impor Excel dengan pratinjau. Guru/admin tetap berbagi akses semua kelas.
+- Lease PostgreSQL unik per NISN melacak browser dan heartbeat; takeover menunggu 60 detik lalu persetujuan pengawas, dan mencabut token lama.
+- Kode baru numerik, dapat diubah guru, dan dilepas ketika ujian selesai/arsip. Migrasi skema disiapkan, belum diterapkan ke remote DB.
+- Build, type-check, lint, dan alur Chromium dengan API simulasi lulus; tidak memakai PostgreSQL lokal atau menulis data remote.
+- Transisi NISN ke kode ujian kini mengecilkan permukaan kartu dan konten lama saat form kode masuk; gerak mengikuti reduced-motion.
+- Frontend type-check, lint, dan diff check lulus setelah perubahan animasi.
+- Digit kode ujian kini dirender di tengah slot masing-masing; input transparan hanya menangani ketikan sehingga panjang input tidak menggeser angka dari garis.
+- Frontend lint, type-check, dan diff check lulus setelah perubahan render slot langsung.
+- Slot kode ujian menampilkan kursor berkedip pada posisi digit berikutnya saat input fokus; reduced-motion memakai kursor tetap.
+- Transisi antar-langkah kini bergerak horizontal berarah tanpa fade: form berikutnya meluncur dari kanan, form sebelumnya keluar ke kiri; arah berbalik saat kembali.
+- Frontend lint, type-check, dan diff check lulus setelah perbaikan gerak transisi.
+- Alur transisi NISN ke kode berurutan: isi lama keluar, kartu mengecil sampai skala 0,7, lalu form kode membesar dari 0,85 ke 1 dengan jeda lebih singkat.
+- Frontend lint dan diff check lulus setelah jeda dan skala awal disesuaikan.
+- Database siswa terpusat di `/dashboard/siswa` untuk Administrator: filter/paginasi, tambah/ubah/pindah/hapus, dan impor Excel per kelas; panel roster di Kelas & Mapel dihapus.
+- API admin baru mengelola daftar siswa; endpoint roster lama dan template kini menolak TEACHER. Pratinjau Excel membatasi file 5 MB dan 5.000 baris valid.
+- 9 tes API fake-Prisma, lint/type-check backend dan frontend, tes Chromium dengan API simulasi pada 320–1440px, serta build frontend lulus.
+- Tidak ada migrasi baru atau PostgreSQL lokal; tes fitur memakai Prisma/API simulasi. Integrasi endpoint siswa ke PostgreSQL remote belum diuji.
+- Tes ulang 2026-12-16 memakai PostgreSQL lokal: URL Prisma diperbaiki dengan membuang opsi `connection_limit` yang ditolak; database utama belum memiliki tabel `classroom_students` dan masih menunggu dua migrasi.
+- Salinan uji lokal tanpa data aplikasi berhasil dimigrasikan; API nyata lulus untuk RBAC, CRUD/pindah siswa, impor XLSX, template, dan baca roster. Tes API 9/9 dan tes browser dengan API simulasi juga lulus; database uji telah dihapus.
+- Frontend dan backend aktif di port 3000/3001. Backend memakai PostgreSQL lokal melalui Unix socket dari pengaturan proses karena `DATABASE_URL` di `.env` menunjuk ke server lain. HTTP 200 untuk landing page dan 401 untuk API tanpa token.
+- PostgreSQL lokal menerapkan migrasi impor XML dan roster. `migrate status` bersih dan `migrate diff` tidak menemukan selisih dengan skema Prisma. Catatan checksum lokal untuk migrasi 20261111 tetap berbeda.
+- PostgreSQL remote menerapkan migrasi roster melalui `migrate-deploy.mjs`. Riwayat checksum cocok dan tidak ada migrasi pending. Sebelum migrasi, 17 kode ujian terminal memenuhi kriteria pengosongan dan 3 kode lama memenuhi kriteria penggantian.
+- API Database Siswa lokal lulus CRUD, konflik NISN, pindah kelas, filter dan impor XLSX dengan PostgreSQL nyata. Data uji lokal dibersihkan. Handler GET remote lulus baca roster untuk admin dan menolak permintaan tanpa autentikasi. Uji Chromium dengan API simulasi lulus.
+- Audit kapasitas 1 vCPU/4 GB pada checkout 44459f9: heartbeat HTTP dan Socket.IO sama-sama mengakses DB setiap 5 detik; load sesi membaca seluruh paket sebelum slicing.
+- Submit dan akhir ujian masih menunggu grading langsung. Skema memiliki tabel `grading_jobs`, tetapi jalur yang diperiksa belum memakai worker antrean.
+- Belum ada load test end to end untuk versi dan VPS ini. Uji kapasitas perlu mencakup load serempak, autosave, heartbeat, monitoring, serta submit massal pada konfigurasi setara produksi.
+- Tambah Siswa memakai tabel yang bisa diketik atau ditempeli data Excel lintas kelas. Tingkat dan kelas yang tidak cocok ditandai untuk diperbaiki sebelum simpan.
+- Penyimpanan tabel menggunakan satu permintaan massal dan melaporkan NISN duplikat yang dilewati. Unggah XLSX masih tersedia.
+- Type-check frontend/backend, lint komponen, 10 tes API dengan Prisma simulasi, dan Chromium dengan API simulasi lulus. Uji browser mencakup tempel lintas kelas, koreksi kelas yang tidak cocok, dan dialog pada lebar 320 px.
+- Langkah NISN kini memeriksa roster kelas aktif sebelum menampilkan form kode ujian. API pengecekan awal memakai kuota terpisah dan hanya mengembalikan status pendaftaran. Validasi kelas untuk kode ujian tetap berjalan di tahap berikutnya.
+- PostgreSQL lokal lulus untuk NISN valid, tidak ditemukan, kelas arsip, dan tingkat arsip. Type-check frontend/backend, lint landing page, serta 4 tes pembatasan permintaan lulus.
+- Audit sesi: handler dengan PostgreSQL lokal dan dua penyimpanan cookie pada IP simulasi yang sama mempertahankan akun guru dan siswa masing-masing. NISN yang masih aktif ditolak pada penyimpanan cookie kedua. Fixture audit sudah dibersihkan.
+- Profil browser bersama dapat membuka kembali sesi guru atau siswa lama lewat cookie. Riwayat siswa juga terikat ke cookie profil browser. Penyebab insiden di WiFi sekolah belum terkonfirmasi melalui proxy atau log produksi.
+- Temuan sesi lain: rotasi refresh guru tidak atomik, logout hanya mencabut refresh token, dan middleware landing tidak meneruskan cookie identitas browser siswa saat memeriksa resume.
+- Audit khusus siswa tanpa login: dua profil Chromium bersih dengan IP sama menampilkan form NISN. Waiting probe mengembalikan sesi kosong, API soal menolak dengan 401, dan riwayat kosong.
+- Pengecekan NISN dan kode tidak membuat sesi pengerjaan. Pengajuan masuk yang berhasil memasang cookie JWT siswa untuk profil tersebut. Beranda dapat otomatis memulihkan sesi lama dari profil yang masih menyimpan cookie.
+- Kepemilikan sesi browser berbeda tetap diperiksa lewat lease per NISN, bukan IP. Pengecekan ini tidak mengonfirmasi kejadian historis di WiFi sekolah.
+- Audit dua HP: pengujian HTTP lokal memakai dua konteks Chromium dan IP simulasi sama. Join paralel menghasilkan cookie berbeda, NISN aktif ditolak di konteks lain, dan setiap konteks hanya membaca jawaban yang disimpannya. Fixture sudah dibersihkan.
+- GET anonim publik dua kali per rute tidak mengirim cookie sesi. Beranda statis mengiklankan shared cache; waiting/check/API sesi belum mengirim `private, no-store`. Tidak ada replay sesi yang teramati pada probe anonim.
+- Prioritas lanjutan: periksa aturan cache yang berlaku untuk trafik autentikasi, lalu satukan pemeriksaan dan konsumsi lease/persetujuan perpindahan di satu transaksi. Jalur rejoin masih membaca keputusan lease sebelum transaksi rotasi token.
+- Beranda dirender per permintaan; redirect dan API autentikasi, join, sesi, serta riwayat memakai `no-store`. Build produksi lokal mengonfirmasi beranda tanpa shared cache dan respons 401 sesi juga `private, no-store`.
+- Join dan resume memeriksa lease dalam transaksi yang sama dengan rotasi token. Persetujuan mengacu pada versi permintaan yang dilihat pengawas dan tidak dapat dipakai browser lama untuk resume.
+- Uji dua Chromium dengan PostgreSQL lokal lulus untuk 60 detik tanpa heartbeat, pembatalan permintaan saat heartbeat kembali, penolakan persetujuan untuk permintaan lama, resume lama, serta join paralel setelah persetujuan. Type-check, lint frontend, 4 tes pembatasan jaringan, dan build frontend lulus. Belum dideploy.
+- Audit target 1.000 siswa: batas masuk 450 permintaan per menit per tahap/IP dapat membatasi satu sekolah yang memakai satu IP publik. Polling ruang tunggu 3 detik dan heartbeat HTTP + Socket.IO 5 detik menambah beban tetap ke PostgreSQL.
+- Monitoring memuat ulang ringkasan dan daftar peserta saat menerima progres jawaban; API daftar membaca jawaban dan menghitung skor peserta submitted pada halaman. Submit dan akhir ujian masih menjalankan grading langsung.
+- Prioritas kapasitas: atur kedatangan satu jaringan, kurangi polling/heartbeat, pindahkan grading ke antrean persisten, dan kurangi query load soal dan monitoring. Kapasitas 1.000 belum diukur dengan load test versi ini.
+- Antrean submit & grading diterapkan: submit mencatat status dan `grading_jobs` dalam satu operasi atomik, `bulk_end` mengumpulkan peserta aktif sekaligus, dan worker memproses batch hingga 24 job dengan lease 60 detik. HTTP server diatur `keepAliveTimeout` 65s, `headersTimeout` 66s, dan `backlog` 2048.
+- Load test `scripts/load-grading.ts` (1 CPU core backend, PostgreSQL terisolasi lokal, 40 jawaban/siswa) lulus 100/400/1.000 siswa tanpa HTTP 500 dan tanpa jawaban hilang: 1.000 `submit_burst` serentak + overlap heartbeat/autosave p95 20,8 dtk dan grading 1.000 job selesai p95 15,3 dtk; `bulk_end` 1.000 siswa 166 ms dengan grading p95 4,1 dtk (termasuk 1 retry claim kedaluwarsa).
+- Build produksi backend, type-check backend/frontend lulus; PostgreSQL uji dan direktori `.next-*` sementara sudah dibersihkan. Optimasi berikutnya bila ingin menurunkan latensi burst 1.000 di 1 vCPU: pengurangan polling/heartbeat, cache snapshot soal, dan batching monitoring. Belum dideploy.

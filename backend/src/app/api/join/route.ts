@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -7,12 +8,12 @@ import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response
 import { getClientIp } from "@/lib/rate-limit";
 import { checkAdmissionIdentity, checkAdmissionNetwork, recordAdmissionFailure } from "@/lib/admission-rate-limit";
 import { createRequestLogger } from "@/lib/logger";
-import { findBrowserIdentity, linkStudentToBrowser, setBrowserIdentityCookie } from "@/lib/browser-identity";
+import { findBrowserIdentity, hashBrowserToken, linkStudentToBrowser, setBrowserIdentityCookie } from "@/lib/browser-identity";
 import { AppError } from "@/lib/errors";
+import { RESUMABLE_STUDENT_STATUSES, STUDENT_HEARTBEAT_TIMEOUT_MS, STUDENT_TRANSFER_WINDOW_MS } from "@/lib/student-session";
 
 const joinSchema = z.object({
-  accessCode: z.string().trim().regex(/^[A-Za-z0-9]{6}$/, "Kode ujian harus terdiri dari 6 karakter huruf atau angka."),
-  name: z.string().trim().min(2, "Nama minimal 2 karakter").max(100),
+  accessCode: z.string().trim().regex(/^\d{6}$/, "Kode ujian harus terdiri dari 6 angka."),
   nisn: z.string().trim().regex(/^\d{10}$/, "NISN harus 10 digit angka"),
 });
 
@@ -23,7 +24,7 @@ function admissionConflict() {
 function isDuplicateAdmission(error: Prisma.PrismaClientKnownRequestError): boolean {
   const fields = error.meta?.target;
   return error.code === "P2002" && Array.isArray(fields) &&
-    fields.includes("nisn") && (fields.includes("exam_id") || fields.includes("examId"));
+    fields.includes("nisn") && (fields.length === 1 || fields.includes("exam_id") || fields.includes("examId"));
 }
 
 export async function POST(req: NextRequest) {
@@ -48,9 +49,10 @@ export async function POST(req: NextRequest) {
         errorResponse("VALIDATION_ERROR", "Data join tidak valid", 400, parsed.error.flatten().fieldErrors));
     }
 
-    const { accessCode, name, nisn } = parsed.data;
+    const { accessCode, nisn } = parsed.data;
     const normalizedCode = accessCode.toUpperCase();
-    const browser = await findBrowserIdentity(req);
+    let browser = await findBrowserIdentity(req);
+    let newBrowserToken: string | undefined;
     const identityLimit = checkAdmissionIdentity(
       browser ? `browser:${browser.id}` : `student:${clientIp}|${normalizedCode}|${nisn}`, "join");
     if (identityLimit) return identityLimit;
@@ -66,188 +68,214 @@ export async function POST(req: NextRequest) {
       return errorResponse("EXAM_ENDED", "Ujian telah berakhir", 400);
     }
 
-    const now = new Date();
-    if (exam.endTime && now > exam.endTime) {
-      return errorResponse("EXAM_TIME_EXPIRED", "Waktu pengerjaan ujian telah berakhir", 400);
-    }
+    const rosterEntry = exam.classroomId ? await prisma.classroomStudent.findUnique({ where: { classroomId_nisn: { classroomId: exam.classroomId, nisn } }, select: { name: true } }) : null;
+    if (!rosterEntry) return errorResponse("STUDENT_NOT_ENROLLED", "NISN tidak terdaftar pada kelas untuk kode ujian ini.", 403);
+    const name = rosterEntry.name;
 
-    // 1. DETEKSI LEWAT JWT TOKEN: Jika request membawa token ujian ini dan statusnya sudah submitted, tolak langsung!
+    if (!browser) {
+      newBrowserToken = crypto.randomBytes(32).toString("base64url");
+      const expiresAt = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000);
+      const createdBrowser = await prisma.browserIdentity.create({ data: { tokenHash: hashBrowserToken(newBrowserToken), expiresAt, lastStudentName: name, lastStudentNisn: nisn }, select: { id: true, expiresAt: true, lastStudentName: true, lastStudentNisn: true } });
+      browser = createdBrowser;
+    }
+    const admissionError = (code: string, message: string, status: number) => {
+      const response = errorResponse(code, message, status);
+      setBrowserIdentityCookie(response, newBrowserToken);
+      return response;
+    };
+
     const cookieToken = req.cookies.get("studentSession")?.value;
-    const headerToken = req.headers.get("x-student-session");
-    const existingToken = cookieToken || headerToken;
+    const existingToken = cookieToken || req.headers.get("x-student-session");
+    const existingPayload = existingToken ? verifyStudentSessionToken(existingToken) : null;
+    const browserId = browser.id;
+    const result = await prisma.$transaction(async tx => {
+      const currentExam = await tx.exam.findUnique({ where: { id: exam.id } });
+      if (!currentExam || currentExam.accessCode !== normalizedCode || !["draft", "active"].includes(currentExam.status)) {
+        throw new AppError("EXAM_ENDED", "Ujian tidak lagi menerima peserta dengan kode ini.", 400);
+      }
+      if (currentExam.endTime && currentExam.endTime.getTime() <= Date.now()) {
+        throw new AppError("EXAM_TIME_EXPIRED", "Waktu pengerjaan ujian telah berakhir", 400);
+      }
 
-    if (existingToken) {
-      const existingPayload = verifyStudentSessionToken(existingToken);
-      if (existingPayload && existingPayload.examId === exam.id) {
-        const studentFromToken = await prisma.student.findUnique({
-          where: { id: existingPayload.studentId },
-          select: { status: true, nisn: true, name: true },
-        });
-
-        if (studentFromToken && studentFromToken.status === "submitted") {
-          return errorResponse(
-            "ALREADY_SUBMITTED",
-            "Token/perangkat ini telah menyelesaikan ujian ini. Anda tidak dapat mengerjakan ulang ujian yang sama.",
-            403
-          );
+      if (existingPayload?.examId === exam.id) {
+        const existing = await tx.student.findUnique({ where: { id: existingPayload.studentId }, select: { status: true } });
+        if (existing?.status === "submitted") {
+          throw new AppError("ALREADY_SUBMITTED", "NISN ini telah menyelesaikan dan mengumpulkan ujian", 403);
         }
       }
-    }
 
-    // Check if student with same NISN already exists in this exam
-    let student = await prisma.student.findUnique({
-      where: {
-        examId_nisn: {
-          examId: exam.id,
+      const previous = await tx.student.findUnique({ where: { examId_nisn: { examId: exam.id, nisn } } });
+      if (previous?.status === "submitted") throw new AppError("ALREADY_SUBMITTED", "NISN ini telah menyelesaikan dan mengumpulkan ujian", 403);
+      if (previous?.status === "kicked") throw new AppError("STUDENT_KICKED", "Kamu telah dikeluarkan dari ujian ini. Hubungi pengawas.", 403);
+
+      const resumable = previous && RESUMABLE_STUDENT_STATUSES.includes(previous.status) ? previous : null;
+      const lease = await tx.studentBrowserLease.upsert({
+        where: { nisn },
+        create: {
           nisn,
+          ownerBrowserId: resumable?.browserIdentityId ?? browserId,
+          studentId: resumable?.id,
+          lastHeartbeatAt: resumable?.browserHeartbeatAt ?? new Date(),
         },
-      },
-    });
-
-    // Bug fix: deklarasi di scope luar agar tersedia di kedua path (reconnect & new student)
-    // dan bisa dipakai saat cookies.set. DB hanya menyimpan hash-nya (sessionTokenHash).
-    let freshToken: string;
-    let browserToken: string | undefined;
-
-    if (student) {
-      if (student.status === "submitted") {
-        return errorResponse("ALREADY_SUBMITTED", "NISN ini telah menyelesaikan dan mengumpulkan ujian", 403);
-      }
-
-      if (student.status === "kicked") {
-        return errorResponse("STUDENT_KICKED", `Kamu telah dikeluarkan dari ujian ini: ${student.kickReason || "oleh pengawas"}`, 403);
-      }
-
-      if (student.status === "rejected") {
-        const previous = student;
-        freshToken = generateStudentSessionToken({ studentId: previous.id, examId: exam.id, nisn: previous.nisn });
-        const updated = await prisma.$transaction(async (tx) => {
-          const changed = await tx.student.updateMany({
-            where: { id: previous.id, status: "rejected", sessionTokenHash: previous.sessionTokenHash },
-            data: { name, status: "waiting", sessionTokenHash: hashStudentToken(freshToken), ipAddress: clientIp, userAgent, acceptedAt: null, kickReason: null },
-          });
-          if (!changed.count) throw admissionConflict();
-          await tx.admissionHistory.create({ data: { studentId: previous.id, action: "reapplied" } });
-          browserToken = await linkStudentToBrowser(tx, browser?.id, previous.id, name, nisn);
-          return tx.student.findUniqueOrThrow({ where: { id: previous.id } });
-        });
-        student = updated;
-
-        const io = (globalThis as any).io;
-        if (io) {
-          io.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_joined_waiting", {
-            studentId: student.id, name: student.name, nisn: student.nisn, status: student.status, joinedAt: student.joinedAt.toISOString(),
-          });
-        }
-      } else {
-
-      // Reconnect scenario
-      log.info("Student reconnect", { studentId: student.id, nisn: student.nisn, examId: exam.id });
-      freshToken = generateStudentSessionToken({
-        studentId: student.id,
-        examId: exam.id,
-        nisn: student.nisn,
+        update: {},
       });
-      const policy = (exam.violationPolicy && typeof exam.violationPolicy === "object" ? exam.violationPolicy : {}) as Record<string, unknown>;
-      const maxViolations = typeof policy.max_violations === "number" && policy.max_violations > 0 ? policy.max_violations : 3;
-      const policyAction = typeof policy.action === "string" ? policy.action : "lock";
-      const previous = student;
-      const reconnect = await prisma.$transaction(async (tx) => {
-        const current = await tx.student.findUniqueOrThrow({ where: { id: previous.id } });
-        if (current.sessionTokenHash !== previous.sessionTokenHash || current.status !== previous.status) {
-          throw admissionConflict();
+
+      const prior = lease.studentId ? await tx.student.findUnique({
+        where: { id: lease.studentId },
+        select: { id: true, examId: true, status: true, browserIdentityId: true, browserHeartbeatAt: true, takeoverBrowserId: true, takeoverRequestedAt: true, takeoverApprovedUntil: true, sessionTokenHash: true, exam: { select: { status: true } } },
+      }) : null;
+      const now = new Date();
+      const heartbeatCutoff = now.getTime() - STUDENT_HEARTBEAT_TIMEOUT_MS;
+      const active = prior && RESUMABLE_STUDENT_STATUSES.includes(prior.status) && ["draft", "active"].includes(prior.exam.status) ? prior : null;
+      const sameOwner = lease.ownerBrowserId === browserId;
+      const reservedFor = lease.transferApprovedUntil && lease.transferApprovedUntil > now ? lease.transferBrowserId : null;
+
+      if (active && active.examId !== exam.id) {
+        throw new AppError("SESSION_ACTIVE_ELSEWHERE", "NISN ini masih memiliki sesi ujian lain.", 409);
+      }
+      if (reservedFor && reservedFor !== browserId) {
+        throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Perpindahan sesi sudah disetujui untuk browser lain.", 409);
+      }
+      if (resumable?.browserIdentityId && resumable.browserIdentityId !== lease.ownerBrowserId) {
+        throw admissionConflict();
+      }
+      if (resumable && !resumable.browserIdentityId) {
+        if (!existingToken || hashStudentToken(existingToken) !== resumable.sessionTokenHash) {
+          throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Gunakan browser sesi sebelumnya atau hubungi pengawas.", 409);
         }
-        const previousIp = current.ipAddress;
-        const ipChanged = Boolean(previousIp) && previousIp !== clientIp;
-        const currentExam = await tx.exam.findUnique({ where: { id: exam.id }, select: { status: true, endTime: true } });
-        const inProgress = currentExam?.status === "active" && (!currentExam.endTime || currentExam.endTime > new Date());
-        const counts = ipChanged && inProgress && policy.detect_ip_change !== false && !current.isLocked;
-        const nextCycle = current.violationCycleCount + (counts ? 1 : 0);
-        const shouldLock = counts && nextCycle >= maxViolations && policyAction === "lock";
-        const updated = await tx.student.update({
-          where: { id: current.id },
+      }
+
+      if (active && !sameOwner) {
+        const stillActive = lease.lastHeartbeatAt.getTime() > heartbeatCutoff ||
+          (active.browserHeartbeatAt?.getTime() ?? 0) > heartbeatCutoff;
+        if (stillActive) {
+          return { kind: "active_elsewhere" } as const;
+        }
+        const approved = reservedFor === browserId &&
+          active.takeoverBrowserId === browserId &&
+          !!active.takeoverRequestedAt && active.takeoverRequestedAt.getTime() === lease.transferRequestedAt?.getTime() &&
+          !!active.takeoverApprovedUntil && active.takeoverApprovedUntil.getTime() === lease.transferApprovedUntil?.getTime() &&
+          active.sessionTokenHash === "";
+        if (!approved) {
+          if (reservedFor) throw admissionConflict();
+          const pending = lease.transferBrowserId && lease.transferRequestedAt &&
+            now.getTime() - lease.transferRequestedAt.getTime() < STUDENT_TRANSFER_WINDOW_MS;
+          if (pending && lease.transferBrowserId !== browserId) {
+            return { kind: "transfer_pending_elsewhere" } as const;
+          }
+          if (!pending || active.takeoverBrowserId !== browserId) {
+            await tx.student.update({
+              where: { id: active.id },
+              data: { takeoverBrowserId: browserId, takeoverRequestedAt: now, takeoverApprovedUntil: null },
+            });
+            await tx.studentBrowserLease.update({
+              where: { nisn },
+              data: { transferBrowserId: browserId, transferRequestedAt: now, transferApprovedUntil: null },
+            });
+            return { kind: "transfer_requested", studentId: active.id } as const;
+          }
+          return { kind: "transfer_requested" } as const;
+        }
+      } else if (!sameOwner && !prior && lease.lastHeartbeatAt.getTime() > heartbeatCutoff) {
+        return { kind: "active_elsewhere" } as const;
+      }
+
+      const studentId = previous?.id ?? crypto.randomUUID();
+      const token = generateStudentSessionToken({ studentId, examId: exam.id, nisn });
+      const sessionFields = {
+        sessionTokenHash: hashStudentToken(token),
+        ipAddress: clientIp,
+        userAgent,
+        browserIdentityId: browserId,
+        browserHeartbeatAt: now,
+        takeoverBrowserId: null,
+        takeoverRequestedAt: null,
+        takeoverApprovedUntil: null,
+      };
+
+      let event = null;
+      let shouldLock = false;
+      let student;
+      if (!previous) {
+        student = await tx.student.create({
+          data: { id: studentId, examId: exam.id, name, nisn, status: "waiting", ...sessionFields },
+        });
+        await tx.admissionHistory.create({ data: { studentId, action: "requested" } });
+      } else if (previous.status === "rejected") {
+        student = await tx.student.update({
+          where: { id: studentId },
+          data: { name, status: "waiting", acceptedAt: null, kickReason: null, ...sessionFields },
+        });
+        await tx.admissionHistory.create({ data: { studentId, action: "reapplied" } });
+      } else {
+        const ipChanged = Boolean(previous.ipAddress) && previous.ipAddress !== clientIp;
+        const policy = (currentExam.violationPolicy && typeof currentExam.violationPolicy === "object" ? currentExam.violationPolicy : {}) as Record<string, unknown>;
+        const limit = typeof policy.max_violations === "number" && policy.max_violations > 0 ? policy.max_violations : 3;
+        const counts = ipChanged && currentExam.status === "active" && policy.detect_ip_change !== false && !previous.isLocked;
+        shouldLock = counts && previous.violationCycleCount + 1 >= limit && (policy.action ?? "lock") === "lock";
+        student = await tx.student.update({
+          where: { id: studentId },
           data: {
-            name,
-            sessionTokenHash: hashStudentToken(freshToken),
-            ipAddress: clientIp,
-            userAgent,
+            ...sessionFields,
             ...(counts ? { violationCount: { increment: 1 }, violationCycleCount: { increment: 1 } } : {}),
             ...(shouldLock ? { isLocked: true } : {}),
           },
         });
         await tx.proctoringEvent.create({
-          data: {
-            studentId: current.id, examId: exam.id, eventType: "reconnect",
-            metadata: { newIp: clientIp, oldIp: previousIp ?? null, ipChanged, reason: "rejoined_with_code" },
-          },
+          data: { studentId, examId: exam.id, eventType: "reconnect", metadata: { oldIp: previous.ipAddress, newIp: clientIp, ipChanged, reason: "rejoined_with_code" } },
         });
-        const event = ipChanged ? await tx.proctoringEvent.create({
-          data: { studentId: current.id, examId: exam.id, eventType: "ip_change", metadata: { oldIp: previousIp, newIp: clientIp } },
-        }) : null;
-        browserToken = await linkStudentToBrowser(tx, browser?.id, current.id, name, nisn);
-        return { student: updated, event, shouldLock };
-      }, { isolationLevel: "Serializable" });
-      student = reconnect.student;
-      if (reconnect.event) {
-        const io = (globalThis as any).io;
-        io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_violation", {
-          studentId: student.id, name: student.name, nisn: student.nisn,
-          violationCount: student.violationCount, violationCycleCount: student.violationCycleCount,
-          isLocked: student.isLocked,
-          event: { id: reconnect.event.id, eventType: "ip_change", timestamp: reconnect.event.timestamp.toISOString(), metadata: reconnect.event.metadata },
-        });
-      }
-      if (reconnect.shouldLock) {
-        const io = (globalThis as any).io;
-        io?.of("/student-session").to(`student:${student.id}`).emit("student_locked", {
-          message: "Batas pelanggaran tercapai dan sesi dikunci.", isLocked: true,
-          violationCycleCount: student.violationCycleCount,
-        });
-      }
-      }
-    } else {
-      // New student joining — status awal waiting (Item 11)
-      const dummyId = crypto.randomUUID();
-      log.info("New student joining to waiting room", { nisn, examId: exam.id });
-      freshToken = generateStudentSessionToken({
-        studentId: dummyId,
-        examId: exam.id,
-        nisn,
-      });
-
-      const freshTokenHash = hashStudentToken(freshToken);
-
-      student = await prisma.$transaction(async (tx) => {
-        const created = await tx.student.create({
-          data: { id: dummyId, examId: exam.id, name, nisn, sessionTokenHash: freshTokenHash, status: "waiting", ipAddress: clientIp, userAgent },
-        });
-        await tx.admissionHistory.create({ data: { studentId: created.id, action: "requested" } });
-        browserToken = await linkStudentToBrowser(tx, browser?.id, created.id, name, nisn);
-        return created;
-      });
-
-      const io = (globalThis as any).io;
-      if (io) {
-        try {
-          io.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_joined_waiting", {
-            studentId: student.id,
-            name: student.name,
-            nisn: student.nisn,
-            status: student.status,
-            joinedAt: student.joinedAt.toISOString(),
+        if (ipChanged) {
+          event = await tx.proctoringEvent.create({
+            data: { studentId, examId: exam.id, eventType: "ip_change", metadata: { oldIp: previous.ipAddress, newIp: clientIp } },
           });
-
-          io.of("/student-session").to(`exam:${exam.id}`).emit("student_joined_lobby", {
-            studentId: student.id,
-            name: student.name,
-            nisn: student.nisn.length > 3 ? student.nisn.slice(0, 3) + "*******" : "*******",
-            status: student.status,
-            joinedAt: student.joinedAt.toISOString(),
-          });
-        } catch (socketErr) {
-          console.error("Socket emit failed on student_joined_waiting:", socketErr);
         }
       }
+      await linkStudentToBrowser(tx, browserId, studentId, student.name, nisn);
+      await tx.studentBrowserLease.update({
+        where: { nisn },
+        data: { ownerBrowserId: browserId, studentId, lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+      });
+      return { kind: "joined", student, token, event, shouldLock, requested: !previous || previous.status === "rejected", initial: !previous } as const;
+    }, { isolationLevel: "Serializable" });
+
+    const io = (globalThis as any).io;
+    if (result.kind === "active_elsewhere") {
+      return admissionError("SESSION_ACTIVE_ELSEWHERE", "NISN ini sedang digunakan di browser lain. Lanjutkan dari browser tersebut.", 409);
+    }
+    if (result.kind === "transfer_pending_elsewhere") {
+      return admissionError("SESSION_ACTIVE_ELSEWHERE", "Sudah ada permintaan pindah untuk browser lain. Hubungi pengawas.", 409);
+    }
+    if (result.kind === "transfer_requested") {
+      if (result.studentId) io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_joined_waiting", { studentId: result.studentId, takeoverRequested: true });
+      return admissionError("TRANSFER_APPROVAL_REQUIRED", "Sesi tersimpan di browser lain. Perpindahan hanya dapat dilanjutkan setelah 60 detik tanpa heartbeat dan persetujuan pengawas.", 409);
+    }
+
+    const { student, token: freshToken, event, shouldLock } = result;
+    if (result.requested) {
+      io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_joined_waiting", {
+        studentId: student.id, name: student.name, nisn: student.nisn,
+        status: student.status, joinedAt: student.joinedAt.toISOString(),
+      });
+    }
+    if (result.initial) {
+      io?.of("/student-session").to(`exam:${exam.id}`).emit("student_joined_lobby", {
+        studentId: student.id, name: student.name, nisn: student.nisn.slice(0, 3) + "*******",
+        status: student.status, joinedAt: student.joinedAt.toISOString(),
+      });
+    }
+    if (event) {
+      io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_violation", {
+        studentId: student.id, name: student.name, nisn: student.nisn,
+        violationCount: student.violationCount, violationCycleCount: student.violationCycleCount,
+        isLocked: student.isLocked,
+        event: { id: event.id, eventType: "ip_change", timestamp: event.timestamp.toISOString(), metadata: event.metadata },
+      });
+    }
+    if (shouldLock) {
+      io?.of("/student-session").to(`student:${student.id}`).emit("student_locked", {
+        message: "Batas pelanggaran tercapai dan sesi dikunci.", isLocked: true,
+        violationCycleCount: student.violationCycleCount,
+      });
     }
 
     const nextStep = student.status === "active" ? "session" : "waiting_room";
@@ -271,8 +299,8 @@ export async function POST(req: NextRequest) {
         endTime: exam.endTime,
         serverTime: new Date().toISOString(),
       },
-    });
-    setBrowserIdentityCookie(response, browserToken);
+    }, 200, { "Cache-Control": "private, no-store" });
+    if (newBrowserToken) setBrowserIdentityCookie(response, newBrowserToken);
 
     // Bug fix: gunakan freshToken (JWT asli), BUKAN student.sessionTokenHash.
     // Hash hanya disimpan di DB untuk verifikasi; browser butuh JWT asli untuk autentikasi.
@@ -284,7 +312,7 @@ export async function POST(req: NextRequest) {
       maxAge: exam.durationMinutes * 60 + 3600, // Duration + 1 hr buffer
     });
 
-    log.info("Join success", { studentId: student.id, nisn: student.nisn, examId: exam.id });
+    log.info("Join success", { studentId: student.id, examId: exam.id });
     return response;
   } catch (err) {
     if (err instanceof AppError) return errorResponse(err.code, err.message, err.statusCode, err.details);

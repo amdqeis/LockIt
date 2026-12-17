@@ -14,7 +14,7 @@ test("temporary database: paginated results, semester filters, permissions and s
   const other = await prisma.teacher.create({ data: { email: `${randomUUID()}@example.invalid`, fullName: "Guru Lain", passwordHash: "test-only", role: "ADMIN" } });
   const token = generateAccessToken({ teacherId: teacher.id, email: teacher.email, fullName: teacher.fullName, role: "TEACHER" });
   const admin = generateAccessToken({ teacherId: other.id, email: other.email, fullName: other.fullName, role: "ADMIN" });
-  const makeExam = async (teacherId: string, semester: string) => prisma.exam.create({ data: { teacherId, title: "Quiz 1", durationMinutes: 60, accessCode: randomUUID().slice(0, 6), status: "ended", subjectName: name, className: "X A", academicYear: "2026/2027", semester, category: "Quiz", passingScore: 75 } });
+  const makeExam = async (teacherId: string, semester: string) => prisma.exam.create({ data: { teacherId, title: "Quiz 1", durationMinutes: 60, accessCode: String(Math.floor(Math.random() * 1_000_000)).padStart(6, "0"), status: "ended", subjectName: name, className: "X A", academicYear: "2026/2027", semester, category: "Quiz", passingScore: 75 } });
   try {
     const first = await makeExam(teacher.id, "ganjil");
     const second = await makeExam(teacher.id, "genap");

@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
-import { autoGradeStudent } from "@/services/grading";
-import { calculateQuestionScore, parseOptionsList } from "@/services/score-calculation";
+import { readAttemptGrade } from "@/services/grading";
+import { gradingSummarySelect, isAutoGradingPending } from "@/services/grading-queue";
+import { calculateScore, calculateQuestionScore, parseOptionsList } from "@/services/score-calculation";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
 import { parseStudentAssignment, applyAssignmentToQuestions } from "@/lib/student-assignment";
@@ -26,14 +27,13 @@ export async function GET(
       where: { id: sid },
       include: {
         answers: true,
+        gradingJob: { select: gradingSummarySelect },
       },
     });
 
     if (!student || student.examId !== id) {
       return errorResponse("NOT_FOUND", "Data peserta tidak ditemukan pada ujian ini", 404);
     }
-
-    const summary = await autoGradeStudent(sid);
 
     const questions = await prisma.question.findMany({
       where: { examId: id },
@@ -71,7 +71,7 @@ export async function GET(
     });
 
     return successResponse({
-      summary,
+      summary: { ...readAttemptGrade(student, questions), studentId: student.id, name: student.name, nisn: student.nisn, status: student.status, violationCount: student.violationCount, submittedAt: student.submittedAt },
       answers: detailedAnswers,
     });
   } catch (err: any) {
@@ -98,9 +98,22 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     const question = await prisma.question.findFirst({ where: { id: parsed.data.questionId, examId: id, type: "short_answer" }, select: { id: true } });
     if (!question) return errorResponse("NOT_FOUND", "Soal jawaban singkat tidak ditemukan", 404);
-    const updated = await prisma.answer.updateMany({ where: { studentId: sid, questionId: question.id, selectedOption: { not: null }, NOT: { selectedOption: "" } }, data: { isCorrect: parsed.data.isCorrect } });
-    if (!updated.count) return errorResponse("NOT_FOUND", "Jawaban peserta tidak ditemukan", 404);
-    return successResponse({ summary: await autoGradeStudent(sid) });
+    const summary = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT student_id FROM grading_jobs WHERE student_id = ${sid} FOR UPDATE`;
+      const job = await tx.gradingJob.findUnique({ where: { studentId: sid }, select: { status: true } });
+      if (isAutoGradingPending(job)) throw new AppError("GRADING_PENDING", "Tunggu penilaian otomatis sebelum menyimpan koreksi.", 409);
+      const updated = await tx.answer.updateMany({ where: { studentId: sid, questionId: question.id, selectedOption: { not: null }, NOT: { selectedOption: "" } }, data: { isCorrect: parsed.data.isCorrect } });
+      if (!updated.count) throw new AppError("NOT_FOUND", "Jawaban peserta tidak ditemukan", 404);
+      const [questions, answers] = await Promise.all([
+        tx.question.findMany({ where: { examId: id }, select: { id: true, type: true, points: true, correctAnswer: true, options: true } }),
+        tx.answer.findMany({ where: { studentId: sid }, select: { questionId: true, selectedOption: true, isCorrect: true } }),
+      ]);
+      const assigned = applyAssignmentToQuestions(questions, assignment);
+      const score = { ...calculateScore(assigned, answers), totalQuestions: assigned.length };
+      if (job) await tx.gradingJob.update({ where: { studentId: sid }, data: score });
+      return { ...score, gradingStatus: "completed" };
+    });
+    return successResponse({ summary });
   } catch (err: unknown) {
     if (err instanceof AppError) return errorResponse(err.code, err.message, err.statusCode, err.details);
     return errorResponse("INTERNAL_SERVER_ERROR", safeErrorMessage(err, "Penilaian belum dapat disimpan"), 500);

@@ -1,7 +1,7 @@
 import { checkRateLimit, peekRateLimit, type RateLimitResult } from "@/lib/rate-limit";
 import { errorResponse } from "@/lib/response";
 
-type AdmissionEndpoint = "validate" | "join";
+type AdmissionEndpoint = "check-nisn" | "validate" | "join";
 
 const failedAttempts = { keyPrefix: "admission:failed", max: 20, windowMs: 300_000 };
 const messages = {

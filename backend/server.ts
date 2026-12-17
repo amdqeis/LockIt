@@ -9,6 +9,8 @@ import { verifyAccessToken, verifyStudentSessionToken, hashStudentToken } from "
 import { prisma } from "./src/lib/prisma";
 import { CLIENT_IP_HEADER, resolveClientIp } from "./src/lib/rate-limit";
 import { rescheduleActiveExamsOnBoot, cleanupExpiredTokens } from "./src/lib/scheduler";
+import { hashBrowserToken } from "./src/lib/browser-identity";
+import { startGradingWorker } from "./src/services/grading-queue";
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = "localhost";
@@ -163,11 +165,19 @@ app.prepare().then(async () => {
         return next(new Error("Sesi peserta tidak ditemukan"));
       }
 
+      const cookieHeader = socket.handshake.headers?.cookie || "";
+      const browserToken = cookieHeader.split(";").map(item => item.trim()).find(item => item.startsWith("studentBrowser="))?.slice("studentBrowser=".length);
+      if (student.browserIdentityId) {
+        const browser = browserToken ? await prisma.browserIdentity.findUnique({ where: { tokenHash: hashBrowserToken(decodeURIComponent(browserToken)) }, select: { id: true } }) : null;
+        if (!browser || browser.id !== student.browserIdentityId) return next(new Error("Sesi NISN ini terikat ke browser lain"));
+      }
+
       if (student.status === "submitted") {
         return next(new Error("Ujian telah selesai dikumpulkan"));
       }
 
       socket.data.student = student;
+      socket.data.studentTokenHash = tokenHash;
       next();
     } catch {
       next(new Error("Autentikasi peserta gagal"));
@@ -199,11 +209,17 @@ app.prepare().then(async () => {
       const now = Date.now();
       try {
         const current = await prisma.student.findUnique({ where: { id: student.id }, include: { exam: { select: { status: true, endTime: true } } } });
-        if (!current || ["submitted", "kicked", "rejected"].includes(current.status) || current.exam.status !== "active" || !current.exam.endTime || current.exam.endTime.getTime() <= now) {
+        if (!current || current.sessionTokenHash !== socket.data.studentTokenHash) {
+          socket.emit("session_unavailable", { message: "Sesi ini telah dipindahkan ke browser lain." });
+          socket.disconnect(true);
+          return;
+        }
+        if (["submitted", "kicked", "rejected"].includes(current.status) || current.exam.status !== "active" || !current.exam.endTime || current.exam.endTime.getTime() <= now) {
           socket.emit("session_unavailable", { message: "Sesi ujian tidak lagi aktif." });
           socket.disconnect(true);
           return;
         }
+        await prisma.student.updateMany({ where: { id: student.id, sessionTokenHash: socket.data.studentTokenHash }, data: { browserHeartbeatAt: new Date(now), takeoverBrowserId: null, takeoverRequestedAt: null, takeoverApprovedUntil: null } });
         studentLastHeartbeat.set(student.id, now);
         let presenceStatus = current.status;
         if (current.status === "disconnected") {
@@ -240,10 +256,11 @@ app.prepare().then(async () => {
         try {
           const student = await prisma.student.findUnique({ where: { id: studentId } });
           if (student && student.status === "active") {
-            await prisma.student.update({
-              where: { id: studentId },
+            const changed = await prisma.student.updateMany({
+              where: { id: studentId, status: "active" },
               data: { status: "disconnected" },
             });
+            if (!changed.count) continue;
 
             // Record heartbeat_lost proctoring event
             await prisma.proctoringEvent.create({
@@ -271,12 +288,17 @@ app.prepare().then(async () => {
     }
   }, 10000);
 
-  httpServer.listen(port, process.env.EDUQUAS_BIND_HOST || undefined, () => {
+  // Keep-alive timeout above common reverse-proxy defaults to avoid ECONNRESET races.
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+
+  httpServer.listen({ port, host: process.env.EDUQUAS_BIND_HOST || undefined, backlog: 2048 }, () => {
     console.log(`> Ready on http://${hostname}:${port}`);
     console.log(`> Socket.IO server running on namespaces: /teacher-dashboard, /student-session`);
   });
 
   // ─── RE-SCHEDULE ACTIVE EXAMS & CLEANUP ON BOOT (Background) ─────────────────
+  startGradingWorker(io);
   rescheduleActiveExamsOnBoot(io).catch((err) => {
     console.error("[Boot] Error rescheduling active exams:", err);
   });

@@ -16,6 +16,7 @@ import { Banks } from "./Banks";
 import { Monitoring } from "./Monitoring";
 import { Results } from "./Results";
 import { Teachers } from "./Teachers";
+import { Students } from "./Students";
 import { AcademicManagement } from "./AcademicManagement";
 import { DashboardTools } from "./DashboardTools";
 
@@ -26,6 +27,7 @@ const menus = [
   { id: "kelas-mapel", label: "Kelas & Mapel", path: "/dashboard/kelas-mapel", icon: "book" },
   { id: "monitoring", label: "Monitoring", path: "/dashboard/monitoring", icon: "monitor" },
   { id: "hasil", label: "Hasil", path: "/dashboard/hasil", icon: "results" },
+  { id: "siswa", label: "Database Siswa", path: "/dashboard/siswa", icon: "mortarboard" },
   { id: "guru", label: "Manajemen Guru", path: "/dashboard/guru", icon: "users" },
 ];
 const MotionLink = motion.create(Link);
@@ -82,7 +84,7 @@ export function Dashboard() {
   const navRef = useRef<HTMLElement>(null); const menuRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState(""); const [navOpen, setNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const visible = menus.filter(m => m.id !== "guru" || teacher?.role === "ADMIN");
+  const visible = menus.filter(m => !["guru", "siswa"].includes(m.id) || teacher?.role === "ADMIN");
   useEffect(() => { let live = true; staffApi<Teacher>("/api/auth/me").then(t => { if (live) setTeacher(t); }).catch(e => { if (!live) return; if (e.status === 401) router.replace("/login"); else setAuthError(message(e)); }); return () => { live = false; }; }, [router]);
   useEffect(() => {
     if (!navOpen) return;
@@ -109,12 +111,12 @@ export function Dashboard() {
     {navOpen && <MotionButton className="staff-backdrop" aria-label="Tutup navigasi" onClick={() => setNavOpen(false)} />}
     <aside ref={navRef} role={navOpen ? "dialog" : undefined} aria-modal={navOpen ? true : undefined} className={`staff-sidebar ${navOpen ? "is-open" : ""}`} aria-label="Navigasi dashboard">
       <div className="staff-brand"><Image src="/eduquas-logo.png" alt="EduQuas" width={126} height={32} /><MotionButton className="staff-mobile-close" aria-label="Tutup navigasi" onClick={() => setNavOpen(false)}><Icon name="close" /></MotionButton></div>
-      <LayoutGroup id="dashboard-navigation">{[{ label: "RUANG KERJA", items: visible.filter(item => ["overview", "ujian", "bank-soal", "kelas-mapel"].includes(item.id)) }, { label: "PENGELOLAAN", items: visible.filter(item => ["monitoring", "hasil", "guru"].includes(item.id)) }].map(group => <div key={group.label}><p className="staff-nav-label">{group.label}</p><nav aria-label={group.label}>{group.items.map(item => <MotionLink key={item.id} href={item.path} onClick={() => setNavOpen(false)} aria-current={section === item.id ? "page" : undefined} className={`staff-nav-link ${section === item.id ? "active" : ""}`} whileHover={reduce ? undefined : { x: 2 }} whileTap={reduce ? undefined : { scale: .98 }} transition={{ duration: reduce ? 0 : .14 }} {...getPrefetchProps(item.path, router)}>{section === item.id && <motion.span className="staff-nav-active" layoutId="dashboard-nav-active" transition={reduce ? { duration: 0 } : motionTokens.navSpring} />}<Icon name={item.icon} /><span>{item.label}</span></MotionLink>)}</nav></div>)}</LayoutGroup>
+      <LayoutGroup id="dashboard-navigation">{[{ label: "RUANG KERJA", items: visible.filter(item => ["overview", "ujian", "bank-soal", "kelas-mapel"].includes(item.id)) }, { label: "PENGELOLAAN", items: visible.filter(item => ["monitoring", "hasil", "siswa", "guru"].includes(item.id)) }].map(group => <div key={group.label}><p className="staff-nav-label">{group.label}</p><nav aria-label={group.label}>{group.items.map(item => <MotionLink key={item.id} href={item.path} onClick={() => setNavOpen(false)} aria-current={section === item.id ? "page" : undefined} className={`staff-nav-link ${section === item.id ? "active" : ""}`} whileHover={reduce ? undefined : { x: 2 }} whileTap={reduce ? undefined : { scale: .98 }} transition={{ duration: reduce ? 0 : .14 }} {...getPrefetchProps(item.path, router)}>{section === item.id && <motion.span className="staff-nav-active" layoutId="dashboard-nav-active" transition={reduce ? { duration: 0 } : motionTokens.navSpring} />}<Icon name={item.icon} /><span>{item.label}</span></MotionLink>)}</nav></div>)}</LayoutGroup>
       <MotionButton className="staff-profile staff-profile-trigger" onClick={() => { setNavOpen(false); setProfileOpen(true); }}><span className="staff-avatar">{teacher.fullName.split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase()}</span><span><strong>{teacher.fullName}</strong><small>{teacher.role === "ADMIN" ? "Administrator" : "Guru"}</small></span><span aria-hidden="true">⌄</span></MotionButton>
     </aside>
     <main className="staff-main"><header className="staff-header"><div><MotionButton ref={menuRef} aria-expanded={navOpen} className="staff-menu" aria-label="Buka navigasi" onClick={() => setNavOpen(true)}><Icon name="menu" /></MotionButton><h1>{section === "overview" ? "Dashboard Guru" : current.label}</h1>{section !== "overview" && <p>Kelola kegiatan ujian Anda.</p>}</div><DashboardTools teacher={teacher} menus={visible} onTeacher={setTeacher} onLogout={() => void logout()} profileOpen={profileOpen} closeProfile={() => setProfileOpen(false)}/></header>
       <motion.div className="staff-content" key={section} initial={reduce ? false : pageVariants.initial} animate={pageVariants.animate} exit={reduce ? undefined : pageVariants.exit} transition={{ duration: reduce ? 0 : motionTokens.duration.normal, ease: motionTokens.ease }}>
-        <ErrorText error={error} />{section === "overview" ? <Overview /> : section === "ujian" ? <Exams teacherRole={teacher.role} /> : section === "bank-soal" ? <Banks teacherId={teacher.id} /> : section === "kelas-mapel" ? <AcademicManagement teacherRole={teacher.role} /> : section === "monitoring" ? <Monitoring /> : section === "hasil" ? <Results /> : section === "guru" ? (teacher.role === "ADMIN" ? <Teachers /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : null}
+        <ErrorText error={error} />{section === "overview" ? <Overview /> : section === "ujian" ? <Exams teacherRole={teacher.role} /> : section === "bank-soal" ? <Banks teacherId={teacher.id} /> : section === "kelas-mapel" ? <AcademicManagement teacherRole={teacher.role} /> : section === "monitoring" ? <Monitoring /> : section === "hasil" ? <Results /> : section === "siswa" ? (teacher.role === "ADMIN" ? <Students /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : section === "guru" ? (teacher.role === "ADMIN" ? <Teachers /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : null}
       </motion.div>
     </main>
   </div>;

@@ -5,7 +5,7 @@ type CsvAttempt = {
     classroom: { gradeLevel: { id: string; name: string } } | null;
     subjectFolder: { gradeLevel: { id: string; name: string } | null } | null;
   };
-  student: { name: string; nisn: string; pendingManualCount: number; finalScore: number; violationCount: number; submittedAt: Date | null };
+  student: { name: string; nisn: string; pendingManualCount: number; finalScore: number | null; gradingStatus?: string; violationCount: number; submittedAt: Date | null };
 };
 
 export const resultsHeader = ["Nama", "NISN", "Ujian", "Kelas", "Mata pelajaran", "Tahun ajaran", "Semester", "Nilai", "Status penilaian", "Pelanggaran", "Waktu selesai"];
@@ -33,7 +33,7 @@ export function groupedResultRows(attempts: CsvAttempt[]): unknown[][] {
       rows.push(["Tingkat", grade?.name || "Perlu dipetakan"], ["Mata pelajaran", exam.subjectName || "Perlu dipetakan"], resultsHeader);
       previous = key;
     }
-    rows.push([student.name, student.nisn, exam.title, exam.className, exam.subjectName, exam.academicYear, exam.semester, student.pendingManualCount ? "" : student.finalScore, student.pendingManualCount ? "Menunggu penilaian" : "Final", student.violationCount, student.submittedAt?.toISOString()]);
+    rows.push([student.name, student.nisn, exam.title, exam.className, exam.subjectName, exam.academicYear, exam.semester, student.pendingManualCount || student.finalScore === null ? "" : student.finalScore, student.gradingStatus === "failed" ? "Penilaian gagal" : student.pendingManualCount || student.finalScore === null ? "Menunggu penilaian" : "Final", student.violationCount, student.submittedAt?.toISOString()]);
   }
   return rows.length ? rows : [resultsHeader];
 }

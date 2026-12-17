@@ -5,6 +5,47 @@ import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response
 import { AppError } from "@/lib/errors";
 import { ensureStudentAssignment, applyAssignmentToQuestions } from "@/lib/student-assignment";
 
+function queryExamQuestions(examId: string) {
+  return prisma.question.findMany({
+    where: { examId },
+    orderBy: { orderIndex: "asc" },
+    select: {
+      id: true, orderIndex: true, type: true, questionText: true, content: true,
+      imageUrl: true, imageAlt: true, hint: true, hintContent: true, options: true, points: true,
+    },
+  });
+}
+
+type ExamQuestions = Awaited<ReturnType<typeof queryExamQuestions>>;
+type QuestionSnapshot = { expiresAt: number; data: Promise<ExamQuestions> };
+// An internal snapshot of the shared exam content only. Student answers, assignments
+// and identifiers always come from the authenticated request and are never cached here.
+const questionSnapshots = new Map<string, QuestionSnapshot>();
+function readExamQuestions(examId: string, revision: number) {
+  const key = `${examId}:${revision}`;
+  const existing = questionSnapshots.get(key);
+  if (existing && existing.expiresAt > Date.now()) return existing.data;
+  questionSnapshots.delete(key);
+  if (questionSnapshots.size >= 16) {
+    const oldest = questionSnapshots.keys().next().value;
+    if (oldest !== undefined) questionSnapshots.delete(oldest);
+  }
+  const snapshot: QuestionSnapshot = {
+    expiresAt: Date.now() + 30_000,
+    data: queryExamQuestions(examId).then(rows => {
+      if (JSON.stringify(rows).length > 512_000 && questionSnapshots.get(key) === snapshot) {
+        questionSnapshots.delete(key);
+      }
+      return rows;
+    }).catch(error => {
+      if (questionSnapshots.get(key) === snapshot) questionSnapshots.delete(key);
+      throw error;
+    }),
+  };
+  questionSnapshots.set(key, snapshot);
+  return snapshot.data;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { student } = await authenticateStudent(req);
@@ -32,26 +73,8 @@ export async function GET(req: NextRequest) {
     }
     if (student.isLocked) return errorResponse("STUDENT_LOCKED", "Sesi Anda terkunci. Hubungi pengawas.", 403);
 
-    // Parallel fetch: questions and student answers concurrently
     const [fetchedQuestions, answers] = await Promise.all([
-      prisma.question.findMany({
-        where: { examId: exam.id },
-        orderBy: { orderIndex: "asc" },
-        select: {
-          id: true,
-          orderIndex: true,
-          type: true,
-          questionText: true,
-          content: true,
-          imageUrl: true,
-          imageAlt: true,
-          hint: true,
-          hintContent: true,
-          options: true,
-          points: true,
-          // correctAnswer is intentionally excluded for security
-        },
-      }),
+      readExamQuestions(exam.id, exam.revision),
       prisma.answer.findMany({
         where: { studentId: student.id },
         select: {
@@ -62,7 +85,7 @@ export async function GET(req: NextRequest) {
       }),
     ]);
 
-    const assignment = await ensureStudentAssignment(student);
+    const assignment = await ensureStudentAssignment(student, fetchedQuestions);
     const questions = applyAssignmentToQuestions(fetchedQuestions, assignment);
 
     const totalQuestions = questions.length;

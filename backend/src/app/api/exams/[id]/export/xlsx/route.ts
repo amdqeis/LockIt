@@ -116,14 +116,14 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
     // 4. Data Rows
     students.forEach((s, idx) => {
-      const hasFinalScore = s.status === "submitted" && s.pendingManualCount === 0;
+      const hasFinalScore = s.status === "submitted" && s.pendingManualCount === 0 && s.finalScore !== null;
       const row = sheet.addRow([
         idx + 1,
         s.name,
         s.nisn,
         hasFinalScore ? s.finalScore : null,
         s.violationCount,
-        s.status !== "submitted" ? "Belum Submit" : hasFinalScore ? "Selesai" : "Menunggu penilaian",
+        s.status !== "submitted" ? "Belum Submit" : hasFinalScore ? "Selesai" : s.gradingStatus === "failed" ? "Penilaian gagal" : "Menunggu penilaian",
         s.submittedAt ? s.submittedAt.toLocaleString("id-ID") : "-",
         s.pendingManualCount,
       ]);
@@ -141,7 +141,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       // Highlight score cell
       const scoreCell = row.getCell(4);
       if (hasFinalScore) {
-        scoreCell.font = { bold: true, color: { argb: s.finalScore >= (exam.passingScore ?? 70) ? "FF166534" : "FF991B1B" } };
+        scoreCell.font = { bold: true, color: { argb: (s.finalScore ?? 0) >= (exam.passingScore ?? 70) ? "FF166534" : "FF991B1B" } };
       }
 
       // Highlight violation if > 0

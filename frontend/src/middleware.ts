@@ -1,5 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+function privateRedirect(target: string, request: NextRequest) {
+  const response = NextResponse.redirect(new URL(target, request.url));
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -7,17 +13,18 @@ export async function middleware(request: NextRequest) {
     // 1. Jika sudah login sebagai guru/admin, langsung forward ke dashboard
     const hasTeacherSession = request.cookies.get("hasTeacherSession")?.value === "1";
     if (hasTeacherSession) {
-      return NextResponse.redirect(new URL("/dashboard", request.url));
+      return privateRedirect("/dashboard", request);
     }
 
     // 2. Jika siswa di tengah melakukan ujian, langsung forward ke pengerjaan ujian
     const studentSession = request.cookies.get("studentSession")?.value;
-    if (studentSession) {
+    const studentBrowser = request.cookies.get("studentBrowser")?.value;
+    if (studentSession && studentBrowser) {
       try {
         const backendUrl = process.env.INTERNAL_BACKEND_URL || "http://127.0.0.1:3001";
         const response = await fetch(`${backendUrl}/api/exam-session/waiting`, {
           headers: {
-            cookie: `studentSession=${studentSession}`,
+            cookie: `studentSession=${encodeURIComponent(studentSession)}; studentBrowser=${encodeURIComponent(studentBrowser)}`,
           },
           cache: "no-store",
           signal: AbortSignal.timeout(1200),
@@ -36,7 +43,7 @@ export async function middleware(request: NextRequest) {
             exam.status === "active" &&
             !isExamEnded
           ) {
-            return NextResponse.redirect(new URL("/exam/session", request.url));
+            return privateRedirect("/exam/session", request);
           }
         }
       } catch {

@@ -33,6 +33,7 @@ export async function GET(req: NextRequest) {
         _count: {
           select: {
             exams: true,
+            students: true,
           },
         },
         exams: {

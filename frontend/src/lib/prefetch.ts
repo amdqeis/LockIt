@@ -56,6 +56,23 @@ const routeDataPrefetchers: Record<string, () => void> = {
       60000
     );
   },
+  "/dashboard/siswa": () => {
+    void queryCache.prefetch(
+      "/api/academic/grade-levels",
+      () => staffApi("/api/academic/grade-levels"),
+      300000
+    );
+    void queryCache.prefetch(
+      "/api/academic/classrooms",
+      () => staffApi("/api/academic/classrooms"),
+      300000
+    );
+    void queryCache.prefetch(
+      "/api/admin/students?page=1&limit=25",
+      () => staffApi("/api/admin/students?page=1&limit=25"),
+      60000
+    );
+  },
 };
 
 export function prefetchRouteAndData(path: string, router?: RouterLike): void {

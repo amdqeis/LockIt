@@ -336,3 +336,36 @@
 - Jumlah soal per peserta dihitung dari aturan yang sama di ringkasan dan penugasan. Paket Acak sekali dipilih saat menyimpan dan API memeriksa jumlahnya agar semua peserta memakai paket yang sudah disimpan.
 - Jawaban peserta mendahulukan label yang tampil, sementara penilaian tetap membaca kunci sebagai ID. Bank memeriksa keduanya saat disimpan agar builder, browser, dan penilaian merujuk ke opsi yang sama.
 - Alternatif yang ditolak adalah memperbaiki hitungan tampilan saja, mengambil ulang paket saat ujian berjalan, atau mengubah paket peserta yang sudah ditugaskan.
+
+### 2026-12-16 — Roster kelas, kode numerik, dan lease browser
+- Keputusan: Daftar siswa disimpan per kelas dengan NISN unik di kelas tersebut. Guru/admin dapat mengelola manual atau impor Excel melalui pratinjau dan simpan eksplisit.
+- Keputusan: Kode ujian baru enam digit numerik, dapat diubah guru, dan dikosongkan saat ujian berakhir atau diarsipkan.
+- Keputusan: PostgreSQL menyimpan satu lease unik per NISN. Perpindahan browser membutuhkan 60 detik tanpa heartbeat dan persetujuan pengawas; persetujuan mencabut token lama.
+- Alasan: Validasi kelas dan kepemilikan sesi harus konsisten lintas proses backend. Kode ujian dapat digunakan ulang setelah status terminal tanpa mengubah riwayat ujian.
+- Ditolak: Mengandalkan memori proses atau cookie browser saja untuk mencegah sesi ganda, serta menghapus roster saat file impor tidak memuat sebagian siswa.
+
+### 2026-12-16 — Database siswa khusus Administrator
+- Keputusan: Pusatkan daftar, perubahan, pemindahan, penghapusan, dan impor roster pada `/dashboard/siswa`; batasi menu serta seluruh endpoint pengelolaan roster hanya untuk `ADMIN`.
+- Alasan: Roster memuat NISN dan nama. Akses pengelolaannya mengikuti keputusan terbaru, sedangkan validasi masuk ujian tetap membaca tabel roster yang sama.
+- Ditolak: Akses bersama guru/admin melalui Kelas & Mapel karena menyebarkan data pribadi dan mempertahankan dua tempat pengelolaan.
+- Tidak perlu migrasi baru karena `ClassroomStudent` sudah tersedia pada skema project.
+
+### 2026-12-16 — Uji integrasi pada PostgreSQL lokal
+- Keputusan: Jalankan migrasi pending dan tes API pada database sementara lokal yang hanya berisi skema serta riwayat migrasi; jangan ubah database lokal utama sebelum migrasi data disetujui.
+- Alasan: Migrasi roster juga menormalkan kode ujian lama dan membentuk lease browser. Kloning tanpa data aplikasi memungkinkan pemeriksaan endpoint nyata tanpa mengubah data kerja lokal.
+- Ditolak: Menjalankan migrasi tersebut langsung ke database lokal utama sebagai bagian dari tes tanpa konfirmasi.
+
+### Tambah Siswa melalui tabel
+- Keputusan: Satukan input manual dan tempel data Excel di tabel Tambah Siswa. Cocokkan tingkat dan kelas dengan daftar aktif sebelum menyimpan batch.
+- Alasan: Satu batch bisa memuat siswa dari beberapa kelas. Duplikat NISN di kelas yang sama dilewati dan dilaporkan agar data lama tidak tertimpa.
+- Ditolak: Memanggil API tambah berkali-kali per baris atau memakai alur unggah XLSX per kelas untuk menyimpan tabel lintas kelas.
+
+### Pengecekan NISN sebelum kode ujian
+- Keputusan: Pencarian awal hanya menerima NISN yang terdaftar pada kelas dan tingkat aktif. Respons sukses cukup berisi status terdaftar, dengan kuota permintaan terpisah dari tahap kode dan join.
+- Alasan: Siswa dapat mengoreksi NISN lebih awal. Kecocokan dengan kelas ujian dan identitas siswa tetap diperiksa setelah kode dimasukkan.
+- Ditolak: Menampilkan nama atau kelas dari pengecekan NISN saja.
+
+### Konsistensi pindah sesi dan cache
+- Keputusan: Evaluasi lease, heartbeat dan reservasi pengawas dalam satu transaksi serializable dengan perubahan JWT dan identitas browser. Persetujuan memuat waktu permintaan yang sedang ditampilkan pengawas.
+- Alasan: Browser lama, browser tujuan, heartbeat dan persetujuan dapat berjalan bersamaan. Permintaan atau token yang sudah digantikan tidak boleh memperoleh sesi kembali lewat join atau riwayat.
+- Keputusan: Beranda yang dapat mengarahkan pengguna berdasarkan cookie dirender per permintaan. Respons API sesi dan redirect pribadi menyertakan `no-store` untuk mencegah pemakaian ulang respons oleh cache bersama.

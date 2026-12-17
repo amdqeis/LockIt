@@ -27,6 +27,9 @@ export async function POST(
     if (exam.status === "draft" && (!exam.classroomId || !exam.subjectId)) {
       return errorResponse("VALIDATION_ERROR", "Ujian draf harus dilengkapi kelas dan mata pelajaran sebelum dimulai.", 400);
     }
+    if (exam.status === "draft" && exam.classroomId && (await prisma.classroomStudent.count({ where: { classroomId: exam.classroomId } })) === 0) {
+      return errorResponse("EMPTY_CLASS_ROSTER", "Daftar siswa kelas harus diisi sebelum ujian dimulai.", 400);
+    }
 
     if (exam.status !== "draft" && exam.status !== "active") {
       return errorResponse(

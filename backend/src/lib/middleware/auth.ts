@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { verifyAccessToken, verifyStudentSessionToken, hashStudentToken, TeacherJwtPayload, StudentTokenPayload } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { findBrowserIdentity } from "@/lib/browser-identity";
 import { UnauthorizedError, ForbiddenError, AppError } from "@/lib/errors";
 
 export async function authenticateTeacher(req: NextRequest): Promise<TeacherJwtPayload> {
@@ -90,6 +91,25 @@ export async function authenticateStudent(
   if (!student) {
     // Bisa berarti: student tidak ada, atau token sudah digantikan oleh login baru
     throw new UnauthorizedError("Sesi tidak valid atau telah digantikan oleh sesi baru.");
+  }
+
+  const browser = await findBrowserIdentity(req);
+  if (student.browserIdentityId && (!browser || browser.id !== student.browserIdentityId)) {
+      throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi NISN ini terikat ke browser lain. Minta persetujuan pengawas untuk berpindah.", 409);
+  }
+  if (!student.browserIdentityId && browser) {
+    await prisma.student.updateMany({ where: { id: student.id, browserIdentityId: null, sessionTokenHash: tokenHash }, data: { browserIdentityId: browser.id, browserHeartbeatAt: new Date() } });
+    const claimed = await prisma.student.findUnique({ where: { id: student.id }, select: { browserIdentityId: true } });
+    if (claimed?.browserIdentityId !== browser.id) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi NISN ini sedang digunakan di browser lain.", 409);
+    const lease = await prisma.studentBrowserLease.upsert({ where: { nisn: student.nisn }, create: { nisn: student.nisn, ownerBrowserId: browser.id, studentId: student.id, lastHeartbeatAt: new Date() }, update: {} });
+    if (lease.ownerBrowserId !== browser.id) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi NISN ini sedang digunakan di browser lain.", 409);
+    await prisma.studentBrowserLease.update({ where: { nisn: student.nisn }, data: { studentId: student.id, lastHeartbeatAt: new Date() } });
+    student.browserIdentityId = browser.id;
+  }
+  if (browser && student.browserIdentityId) {
+    const lease = await prisma.studentBrowserLease.findUnique({ where: { nisn: student.nisn }, select: { ownerBrowserId: true } })
+      ?? await prisma.studentBrowserLease.upsert({ where: { nisn: student.nisn }, create: { nisn: student.nisn, ownerBrowserId: student.browserIdentityId, studentId: student.id, lastHeartbeatAt: new Date() }, update: {}, select: { ownerBrowserId: true } });
+    if (lease.ownerBrowserId !== browser.id) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi NISN ini telah dipindahkan ke browser lain.", 409);
   }
 
   // Guard: Tolak token jika siswa sudah menyelesaikan & mengumpulkan ujian (403)

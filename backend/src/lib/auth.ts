@@ -76,7 +76,7 @@ export function generateStudentSessionToken(data: { studentId: string; examId: s
     ...data,
     timestamp: Date.now(),
   };
-  return jwt.sign(payload, STUDENT_SESSION_SECRET, { expiresIn: "24h" });
+  return jwt.sign(payload, STUDENT_SESSION_SECRET, { expiresIn: "24h", jwtid: crypto.randomUUID() });
 }
 
 export function verifyStudentSessionToken(token: string): StudentTokenPayload | null {

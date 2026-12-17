@@ -48,6 +48,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       if (!exam.classroomId || !exam.subjectId) {
         return errorResponse("VALIDATION_ERROR", "Ujian draf harus dilengkapi kelas dan mata pelajaran sebelum diaktifkan.", 400);
       }
+      if ((await prisma.classroomStudent.count({ where: { classroomId: exam.classroomId } })) === 0) {
+        return errorResponse("EMPTY_CLASS_ROSTER", "Daftar siswa kelas harus diisi sebelum ujian dimulai.", 400);
+      }
       let questionCount = exam._count.questions;
 
       // If exam doesn't have questions yet but questions payload was provided, populate them
@@ -159,7 +162,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (currentStatus === "ended" && nextStatus === "archived") {
       const updated = await prisma.exam.update({
         where: { id },
-        data: { status: "archived" },
+        data: { status: "archived", accessCode: null },
       });
       return successResponse({
         exam: updated,

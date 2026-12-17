@@ -7,6 +7,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { AppError } from "@/lib/errors";
 import { validateChoiceAnswer } from "@/lib/student-answer";
 import { parseStudentAssignment } from "@/lib/student-assignment";
+import { lockExamStudent } from "@/services/exam-submission";
 
 const answerSchema = z.object({
   questionId: z.string().uuid("ID soal tidak valid"),
@@ -94,24 +95,28 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const answer = await prisma.answer.upsert({
-      where: {
-        studentId_questionId: {
-          studentId: student.id,
-          questionId,
-        },
-      },
-      update: {
-        selectedOption: cleanOption,
-        updatedAt: now,
-      },
-      create: {
-        studentId: student.id,
-        questionId,
-        selectedOption: cleanOption,
-        answeredAt: now,
-      },
-    });
+    const answer = await prisma.$transaction(async tx => {
+      await lockExamStudent(tx, student.id);
+      const current = await tx.student.findFirst({
+        where: { id: student.id, sessionTokenHash: student.sessionTokenHash, browserIdentityId: student.browserIdentityId },
+        select: { id: true, status: true, isLocked: true, exam: { select: { status: true, endTime: true } } },
+      });
+      if (!current) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain. Jawaban tidak tersimpan.", 409);
+      if (!["active", "disconnected"].includes(current.status) || current.isLocked || current.exam.status !== "active") {
+        throw new AppError("INVALID_STATE", "Sesi tidak lagi menerima jawaban.", 409);
+      }
+      if (student.browserIdentityId) {
+        const lease = await tx.studentBrowserLease.findUnique({ where: { nisn: student.nisn }, select: { ownerBrowserId: true, studentId: true } });
+        if (!lease || lease.ownerBrowserId !== student.browserIdentityId || lease.studentId !== student.id) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain. Jawaban tidak tersimpan.", 409);
+      }
+      const [{ savedAt }] = await tx.$queryRaw<{ savedAt: Date }[]>`SELECT clock_timestamp() AS "savedAt"`;
+      if (current.exam.endTime && savedAt >= current.exam.endTime) throw new AppError("EXAM_TIME_EXPIRED", "Waktu ujian telah berakhir", 403);
+      return tx.answer.upsert({
+        where: { studentId_questionId: { studentId: student.id, questionId } },
+        update: { selectedOption: cleanOption, updatedAt: savedAt },
+        create: { studentId: student.id, questionId, selectedOption: cleanOption, answeredAt: savedAt },
+      });
+    }, { maxWait: 15_000 });
 
     // Emit real-time answer progress to teacher dashboard
     const io = (globalThis as any).io;

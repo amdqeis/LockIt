@@ -5,8 +5,8 @@ import { authenticateTeacher } from "@/lib/middleware/auth";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, safeErrorMessage, successResponse } from "@/lib/response";
-import { calculateScore } from "@/services/score-calculation";
-import { applyAssignmentToQuestions, parseStudentAssignment } from "@/lib/student-assignment";
+import { readAttemptGrade } from "@/services/grading";
+import { gradingSummarySelect } from "@/services/grading-queue";
 import { groupedResultRows, resultsHeader, serializeCsv } from "./csv";
 
 const querySchema = z.object({
@@ -68,31 +68,30 @@ export async function GET(req: NextRequest) {
       where: { ...studentWhere, ...(nisns ? { nisn: { in: nisns } } : {}) },
       orderBy: [{ submittedAt: "desc" }, { id: "desc" }],
       ...(mode === "list" && !allForExport ? { skip, take: limit } : {}),
-      select: { id: true, examId: true, name: true, nisn: true, status: true, submittedAt: true, violationCount: true, assignedQuestions: true, answers: { select: { questionId: true, selectedOption: true, isCorrect: true } } },
+      select: { id: true, examId: true, name: true, nisn: true, status: true, submittedAt: true, violationCount: true, assignedQuestions: true, gradingJob: { select: gradingSummarySelect }, answers: { select: { questionId: true, selectedOption: true, isCorrect: true } } },
     });
-    const pageExamIds = [...new Set(students.map(student => student.examId))];
+    const pageExamIds = [...new Set(students.filter(student => !student.gradingJob).map(student => student.examId))];
     const questions = await prisma.question.findMany({ where: { examId: { in: pageExamIds } }, select: { id: true, examId: true, type: true, points: true, correctAnswer: true, options: true } });
     const byExam = new Map(exams.map(exam => [exam.id, exam]));
     const attempts = students.map(student => {
       const examQuestions = questions.filter(question => question.examId === student.examId);
-      const assigned = applyAssignmentToQuestions(examQuestions, parseStudentAssignment(student.assignedQuestions));
       return {
         exam: byExam.get(student.examId)!,
         student: {
           studentId: student.id, name: student.name, nisn: student.nisn, status: student.status,
           submittedAt: student.submittedAt, violationCount: student.violationCount,
-          ...calculateScore(assigned, student.answers),
+          ...readAttemptGrade(student, examQuestions),
         },
       };
     });
     const matrixStudents = nisns?.map(nisn => {
       const entries = attempts.filter(attempt => attempt.student.nisn === nisn);
-      return { nisn, name: entries[0]?.student.name || "", scores: Object.fromEntries(entries.map(entry => [entry.exam.id, { finalScore: entry.student.finalScore, pendingManualCount: entry.student.pendingManualCount }])) };
+      return { nisn, name: entries[0]?.student.name || "", scores: Object.fromEntries(entries.map(entry => [entry.exam.id, { finalScore: entry.student.finalScore, pendingManualCount: entry.student.pendingManualCount, gradingStatus: entry.student.gradingStatus }])) };
     }) || [];
     if (format === "csv") {
       let rows: unknown[][] = mode !== "matrix" || csvLayout === "grouped"
-        ? [resultsHeader, ...attempts.map(({ exam, student }) => [student.name, student.nisn, exam.title, exam.className, exam.subjectName, exam.academicYear, exam.semester, student.pendingManualCount ? "" : student.finalScore, student.pendingManualCount ? "Menunggu penilaian" : "Final", student.violationCount, student.submittedAt?.toISOString()])]
-        : [["Nama", "NISN", ...exams.map(exam => `${exam.title} (${exam.id.slice(0, 8)})`)], ...matrixStudents.map(student => [student.name, student.nisn, ...exams.map(exam => { const score = student.scores[exam.id]; return !score ? "" : score.pendingManualCount ? "Menunggu penilaian" : score.finalScore; })])];
+        ? [resultsHeader, ...attempts.map(({ exam, student }) => [student.name, student.nisn, exam.title, exam.className, exam.subjectName, exam.academicYear, exam.semester, student.pendingManualCount || student.finalScore === null ? "" : student.finalScore, student.gradingStatus === "failed" ? "Penilaian gagal" : student.pendingManualCount || student.finalScore === null ? "Menunggu penilaian" : "Final", student.violationCount, student.submittedAt?.toISOString()])]
+        : [["Nama", "NISN", ...exams.map(exam => `${exam.title} (${exam.id.slice(0, 8)})`)], ...matrixStudents.map(student => [student.name, student.nisn, ...exams.map(exam => { const score = student.scores[exam.id]; return !score ? "" : score.gradingStatus === "failed" ? "Penilaian gagal" : score.pendingManualCount || score.finalScore === null ? "Menunggu penilaian" : score.finalScore; })])];
       if (csvLayout === "grouped") {
         rows = groupedResultRows(attempts);
       }

@@ -1,22 +1,38 @@
 import { NextRequest } from "next/server";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { authenticateStudent } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { boundExamSession } from "@/services/exam-submission";
+import { publishStudentHeartbeat, recordBoundHeartbeat } from "@/services/student-heartbeat";
+
+function limitHeartbeat(studentId: string) {
+  return checkRateLimit(studentId, { windowMs: 60_000, max: 60, keyPrefix: "heartbeat" });
+}
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = getClientIp(req.headers);
+    const bound = boundExamSession(req);
+    const browserLimit = bound ? limitHeartbeat(bound.studentId) : null;
+    if (bound && browserLimit?.success) {
+      const row = await recordBoundHeartbeat(bound, clientIp);
+      if (row) {
+        publishStudentHeartbeat(bound.examId, row);
+        return successResponse({
+          studentId: row.studentId, status: row.status, isLocked: row.isLocked,
+          violationCount: row.violationCount, violationCycleCount: row.violationCycleCount,
+          recoveryRequired: row.recoveryRequired, isExamActive: true, serverTime: row.serverTime.toISOString(),
+          warning: row.warningId ? { id: row.warningId, message: row.warningMessage, sentAt: row.warningSentAt?.toISOString() } : null,
+        });
+      }
+    }
+
     const { student } = await authenticateStudent(req);
     const exam = student.exam;
-
-    // Heartbeat every 5 seconds (12/min) plus focus/online triggers
-    const rateLimit = checkRateLimit(student.id, {
-      windowMs: 60 * 1000,
-      max: 60,
-      keyPrefix: "heartbeat",
-    });
+    const rateLimit = browserLimit ?? limitHeartbeat(student.id);
 
     if (!rateLimit.success) {
       return successResponse({
@@ -32,6 +48,20 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date();
+    const heartbeatAccepted = await prisma.$transaction(async tx => {
+      const changed = await tx.student.updateMany({
+        where: { id: student.id, sessionTokenHash: student.sessionTokenHash, browserIdentityId: student.browserIdentityId },
+        data: { browserHeartbeatAt: now, takeoverBrowserId: null, takeoverRequestedAt: null, takeoverApprovedUntil: null },
+      });
+      if (!changed.count) return false;
+      const lease = await tx.studentBrowserLease.updateMany({
+        where: { nisn: student.nisn, ownerBrowserId: student.browserIdentityId ?? "", studentId: student.id },
+        data: { lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+      });
+      if (lease.count !== 1) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah dipindahkan atau berubah.", 409);
+      return true;
+    }, { isolationLevel: "Serializable" });
+    if (!heartbeatAccepted) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah dipindahkan atau berubah. Muat ulang halaman.", 409);
     const [currentStudent, currentExam] = await Promise.all([
       prisma.student.findUniqueOrThrow({
         where: { id: student.id },
@@ -53,8 +83,7 @@ export async function POST(req: NextRequest) {
     let currentRecoveryRequired = currentStudent.recoveryRequired;
 
     // Catat perubahan IP sekali, dan gunakan siklus yang sama dengan event proctoring lain.
-    const clientIp = getClientIp(req.headers);
-    if (clientIp && clientIp !== "unknown" && isExamActive && ["active", "disconnected"].includes(student.status)) {
+    if (clientIp && clientIp !== "unknown" && student.ipAddress !== clientIp && isExamActive && ["active", "disconnected"].includes(student.status)) {
       const policy = (exam.violationPolicy && typeof exam.violationPolicy === "object" ? exam.violationPolicy : {}) as Record<string, unknown>;
       const maxViolations = typeof policy.max_violations === "number" && policy.max_violations > 0 ? policy.max_violations : 3;
       const policyAction = typeof policy.action === "string" ? policy.action : "lock";
@@ -134,6 +163,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    if (isExamActive && currentStatus === "active") publishStudentHeartbeat(exam.id, { studentId: student.id, name: student.name, nisn: student.nisn, status: currentStatus, isLocked: currentIsLocked, serverTime: now });
+
     // Cek pesan peringatan belum dibaca dari guru (Item 9b)
     const latestWarning = await prisma.warning.findFirst({
       where: { studentId: student.id, isRead: false },
@@ -160,6 +191,9 @@ export async function POST(req: NextRequest) {
   } catch (err: any) {
     if (err instanceof AppError) {
       return errorResponse(err.code, err.message, err.statusCode, err.details);
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && (err.code === "P2034" || (err.code === "P2010" && ["40001", "40P01"].includes(String(err.meta?.code))))) {
+      return errorResponse("HEARTBEAT_RETRY", "Sesi sedang disinkronkan. Coba lagi.", 409);
     }
     return errorResponse("INTERNAL_SERVER_ERROR", safeErrorMessage(err, "Gagal memperbarui sinyal kehadiran"), 500);
   }

@@ -181,6 +181,8 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
   const [dupTitle, setDupTitle] = useState("");
   const [dupSubjectId, setDupSubjectId] = useState("");
   const [dupBusy, setDupBusy] = useState(false);
+  const [editingCodeId, setEditingCodeId] = useState<string | null>(null);
+  const [accessCodeDraft, setAccessCodeDraft] = useState("");
 
   const [filters, setFilters] = useState(() => ({
     status: searchParams.get("status") || "",
@@ -633,7 +635,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
           <div className="hierarchical-exam-meta">
             <span className="staff-status">{labels[exam.status]}</span>
             <span>·</span>
-            <span>Kode: {exam.accessCode}</span>
+            <span>Kode: {exam.accessCode || "—"}</span>
             <span>·</span>
             <span>{exam._count.questions} soal</span>
             <span>·</span>
@@ -641,6 +643,11 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
           </div>
         </div>
         <div className="staff-row-actions">
+          {editingCodeId === exam.id ? <>
+            <input aria-label={`Kode ujian ${exam.title}`} inputMode="numeric" maxLength={6} value={accessCodeDraft} onChange={event => setAccessCodeDraft(event.target.value.replace(/\D/g, "").slice(0, 6))} />
+            <MotionButton disabled={accessCodeDraft.length !== 6} onClick={() => void (async () => { try { await staffSend(`/api/exams/${exam.id}/regenerate-code`, "PUT", { accessCode: accessCodeDraft }); setEditingCodeId(null); queryCache.invalidate("/api/exams"); await reload(true); } catch (err) { setError(message(err)); } })()}>Simpan kode</MotionButton>
+            <MotionButton onClick={() => setEditingCodeId(null)}>Batal</MotionButton>
+          </> : ["draft", "active"].includes(exam.status) && <MotionButton onClick={() => { setEditingCodeId(exam.id); setAccessCodeDraft(exam.accessCode || ""); }}>Ubah kode</MotionButton>}
           <MotionButton onClick={() => void openPreview(exam)}>Preview</MotionButton>
           {exam.status === "draft" && <MotionButton onClick={() => editExam(exam)}>Edit</MotionButton>}
           <MotionButton onClick={() => openDuplicateModal(exam)}>Duplikasi</MotionButton>

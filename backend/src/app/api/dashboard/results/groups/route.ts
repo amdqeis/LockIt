@@ -4,8 +4,8 @@ import { authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
-import { calculateScore } from "@/services/score-calculation";
-import { applyAssignmentToQuestions, parseStudentAssignment } from "@/lib/student-assignment";
+import { readAttemptGrade } from "@/services/grading";
+import { gradingSummarySelect } from "@/services/grading-queue";
 
 export async function GET(req: NextRequest) {
   try {
@@ -94,6 +94,7 @@ export async function GET(req: NextRequest) {
         submittedAt: true,
         violationCount: true,
         assignedQuestions: true,
+        gradingJob: { select: gradingSummarySelect },
         answers: {
           select: {
             questionId: true,
@@ -105,21 +106,22 @@ export async function GET(req: NextRequest) {
     });
 
     const questions = await prisma.question.findMany({
-      where: { examId: { in: examIds } },
+      where: { examId: { in: [...new Set(students.filter(student => !student.gradingJob).map(student => student.examId))] } },
       select: { id: true, examId: true, type: true, points: true, correctAnswer: true, options: true },
     });
 
     // Compute score per student attempt
     const scoresByExam = new Map<string, number[]>();
     const pendingGradingByExam = new Map<string, number>();
+    const submittedByExam = new Map<string, number>();
 
     for (const student of students) {
       const examQuestions = questions.filter((q) => q.examId === student.examId);
-      const assigned = applyAssignmentToQuestions(examQuestions, parseStudentAssignment(student.assignedQuestions));
-      const score = calculateScore(assigned, student.answers);
+      const score = readAttemptGrade(student, examQuestions);
+      submittedByExam.set(student.examId, (submittedByExam.get(student.examId) || 0) + 1);
       if (!scoresByExam.has(student.examId)) scoresByExam.set(student.examId, []);
-      scoresByExam.get(student.examId)!.push(score.finalScore);
-      if (score.pendingManualCount > 0) {
+      if (score.finalScore !== null && score.pendingManualCount === 0) scoresByExam.get(student.examId)!.push(score.finalScore);
+      if (score.finalScore === null || score.pendingManualCount > 0) {
         pendingGradingByExam.set(student.examId, (pendingGradingByExam.get(student.examId) || 0) + 1);
       }
     }
@@ -157,8 +159,8 @@ export async function GET(req: NextRequest) {
 
     for (const exam of exams) {
       const examScores = scoresByExam.get(exam.id) || [];
-      const completedStudents = examScores.length;
-      const averageScore = completedStudents > 0 ? Math.round((examScores.reduce((a, b) => a + b, 0) / completedStudents) * 10) / 10 : null;
+      const completedStudents = submittedByExam.get(exam.id) || 0;
+      const averageScore = examScores.length > 0 ? Math.round((examScores.reduce((a, b) => a + b, 0) / examScores.length) * 10) / 10 : null;
       const pendingGradingCount = pendingGradingByExam.get(exam.id) || 0;
 
       const examItem: ResultExamItem = {

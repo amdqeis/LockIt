@@ -43,6 +43,11 @@ export async function POST(req: NextRequest) {
 
     const result = await prisma.$transaction(async (tx) => {
       const current = await tx.student.findUniqueOrThrow({ where: { id: student.id } });
+      if (current.sessionTokenHash !== student.sessionTokenHash || current.browserIdentityId !== student.browserIdentityId) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain.", 409);
+      if (student.browserIdentityId) {
+        const lease = await tx.studentBrowserLease.findUnique({ where: { nisn: student.nisn }, select: { ownerBrowserId: true } });
+        if (!lease || lease.ownerBrowserId !== student.browserIdentityId) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ini telah dipindahkan ke browser lain.", 409);
+      }
       const existing = await tx.proctoringEvent.findMany({
         where: { studentId: student.id, incidentId: { in: candidateEvents.map((event) => event.incidentId) } },
         select: { incidentId: true },

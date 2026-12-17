@@ -19,6 +19,7 @@ export async function POST(req: NextRequest) {
       },
       data: {
         status: "archived",
+        accessCode: null,
       },
     });
 
