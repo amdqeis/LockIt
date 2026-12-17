@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, safeErrorMessage, successResponse } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -13,6 +13,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const body = await req.json().catch(() => null);
     const requestedAt = typeof body?.requestedAt === "string" ? Date.parse(body.requestedAt) : NaN;
     if (!Number.isFinite(requestedAt)) return errorResponse("INVALID_TRANSFER_REQUEST", "Muat ulang monitoring dan pilih permintaan pindah yang masih aktif.", 400);
+    const exam = await prisma.exam.findUnique({ where: { id }, select: { teacherId: true } });
+    if (!exam) return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
+    assertTeacherExamAccess(teacher, exam);
     const result = await prisma.$transaction(async tx => {
       const student = await tx.student.findFirst({
         where: { id: sid, examId: id, status: { in: RESUMABLE_STUDENT_STATUSES }, exam: { status: { in: ["draft", "active"] } } },

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -23,6 +23,7 @@ export async function POST(
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     if (exam.status === "draft" && (!exam.classroomId || !exam.subjectId)) {
       return errorResponse("VALIDATION_ERROR", "Ujian draf harus dilengkapi kelas dan mata pelajaran sebelum dimulai.", 400);

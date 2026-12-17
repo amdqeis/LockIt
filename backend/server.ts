@@ -7,7 +7,7 @@ import next from "next";
 import { Server as SocketIOServer } from "socket.io";
 import { verifyAccessToken, verifyStudentSessionToken, hashStudentToken } from "./src/lib/auth";
 import { prisma } from "./src/lib/prisma";
-import { CLIENT_IP_HEADER, resolveClientIp } from "./src/lib/rate-limit";
+import { CLIENT_IP_HEADER, checkRateLimit, resolveClientIp } from "./src/lib/rate-limit";
 import { rescheduleActiveExamsOnBoot, cleanupExpiredTokens } from "./src/lib/scheduler";
 import { hashBrowserToken } from "./src/lib/browser-identity";
 import { startGradingWorker } from "./src/services/grading-queue";
@@ -82,7 +82,7 @@ app.prepare().then(async () => {
         where: { id: payload.teacherId },
         select: { id: true, email: true, fullName: true, role: true, isActive: true, sessionVersion: true },
       });
-      if (!teacher || !teacher.isActive || (payload.sessionVersion && teacher.sessionVersion !== payload.sessionVersion)) {
+      if (!teacher || !teacher.isActive || !payload.sessionVersion || teacher.sessionVersion !== payload.sessionVersion) {
         return next(new Error("Token tidak valid atau sesi dibatalkan"));
       }
 
@@ -97,13 +97,30 @@ app.prepare().then(async () => {
     const teacher = socket.data.teacher;
     console.log(`[Socket] Teacher connected: ${teacher.email} (${socket.id})`);
 
-    socket.on("join_exam_dashboard", async (data: { examId: string }) => {
+    socket.on("join_exam_dashboard", async (data: { examId?: unknown }) => {
       try {
-        const { examId } = data;
+        if (!data || typeof data.examId !== "string" || !data.examId) {
+          socket.emit("error", { message: "ID ujian tidak valid" });
+          return;
+        }
+        const examId = data.examId;
+        const freshTeacher = await prisma.teacher.findUnique({
+          where: { id: teacher.teacherId },
+          select: { isActive: true, sessionVersion: true, role: true },
+        });
+        if (!freshTeacher || !freshTeacher.isActive || freshTeacher.sessionVersion !== teacher.sessionVersion) {
+          socket.emit("error", { message: "Sesi telah berakhir" });
+          socket.disconnect(true);
+          return;
+        }
         const exam = await prisma.exam.findUnique({ where: { id: examId } });
 
         if (!exam) {
           socket.emit("error", { message: "Ujian tidak ditemukan" });
+          return;
+        }
+        if (process.env.EDUQUAS_STRICT_EXAM_OWNERSHIP === "1" && freshTeacher.role !== "ADMIN" && exam.teacherId !== teacher.teacherId) {
+          socket.emit("error", { message: "Tidak memiliki akses ke ujian ini" });
           return;
         }
 
@@ -118,8 +135,13 @@ app.prepare().then(async () => {
       }
     });
 
-    socket.on("leave_exam_dashboard", (data: { examId: string }) => {
-      socket.leave(`exam:${data.examId}`);
+    socket.on("leave_exam_dashboard", (data: { examId?: unknown }) => {
+      try {
+        if (!data || typeof data.examId !== "string" || !data.examId) return;
+        socket.leave(`exam:${data.examId}`);
+      } catch {
+        // Ignore invalid leave payloads
+      }
     });
 
     socket.on("disconnect", () => {
@@ -168,12 +190,18 @@ app.prepare().then(async () => {
       const cookieHeader = socket.handshake.headers?.cookie || "";
       const browserToken = cookieHeader.split(";").map(item => item.trim()).find(item => item.startsWith("studentBrowser="))?.slice("studentBrowser=".length);
       if (student.browserIdentityId) {
-        const browser = browserToken ? await prisma.browserIdentity.findUnique({ where: { tokenHash: hashBrowserToken(decodeURIComponent(browserToken)) }, select: { id: true } }) : null;
-        if (!browser || browser.id !== student.browserIdentityId) return next(new Error("Sesi NISN ini terikat ke browser lain"));
+        const browser = browserToken ? await prisma.browserIdentity.findUnique({ where: { tokenHash: hashBrowserToken(decodeURIComponent(browserToken)) }, select: { id: true, expiresAt: true } }) : null;
+        if (!browser || browser.expiresAt.getTime() <= Date.now() || browser.id !== student.browserIdentityId) {
+          return next(new Error("Sesi NISN ini terikat ke browser lain"));
+        }
+        const lease = await prisma.studentBrowserLease.findUnique({ where: { nisn: student.nisn }, select: { ownerBrowserId: true } });
+        if (lease && lease.ownerBrowserId !== browser.id) {
+          return next(new Error("Sesi NISN ini telah dipindahkan ke browser lain"));
+        }
       }
 
-      if (student.status === "submitted") {
-        return next(new Error("Ujian telah selesai dikumpulkan"));
+      if (["submitted", "kicked", "rejected"].includes(student.status)) {
+        return next(new Error("Sesi ujian tidak lagi tersedia"));
       }
 
       socket.data.student = student;
@@ -190,6 +218,8 @@ app.prepare().then(async () => {
 
     studentLastHeartbeat.set(student.id, Date.now());
 
+    // Enforce single active socket per student by disconnecting stale sockets before joining
+    studentNs.in(`student:${student.id}`).disconnectSockets(false);
     // Join student specific room and exam room
     socket.join(`student:${student.id}`);
     socket.join(`exam:${student.examId}`);
@@ -204,8 +234,10 @@ app.prepare().then(async () => {
         });
       }).catch(() => {});
 
-    // Heartbeat listener (every 10s from client)
+    // Heartbeat listener (rate-limited fallback; main heartbeat uses HTTP endpoint)
     socket.on("heartbeat", async () => {
+      const rateLimit = checkRateLimit(student.id, { windowMs: 60_000, max: 12, keyPrefix: "socket:heartbeat" });
+      if (!rateLimit.success) return;
       const now = Date.now();
       try {
         const current = await prisma.student.findUnique({ where: { id: student.id }, include: { exam: { select: { status: true, endTime: true } } } });
@@ -219,7 +251,14 @@ app.prepare().then(async () => {
           socket.disconnect(true);
           return;
         }
-        await prisma.student.updateMany({ where: { id: student.id, sessionTokenHash: socket.data.studentTokenHash }, data: { browserHeartbeatAt: new Date(now), takeoverBrowserId: null, takeoverRequestedAt: null, takeoverApprovedUntil: null } });
+        const heartbeatAt = new Date(now);
+        await prisma.student.updateMany({ where: { id: student.id, sessionTokenHash: socket.data.studentTokenHash }, data: { browserHeartbeatAt: heartbeatAt, takeoverBrowserId: null, takeoverRequestedAt: null, takeoverApprovedUntil: null } });
+        if (current.browserIdentityId) {
+          await prisma.studentBrowserLease.updateMany({
+            where: { nisn: current.nisn, ownerBrowserId: current.browserIdentityId, studentId: student.id },
+            data: { lastHeartbeatAt: heartbeatAt, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+          });
+        }
         studentLastHeartbeat.set(student.id, now);
         let presenceStatus = current.status;
         if (current.status === "disconnected") {
@@ -248,42 +287,67 @@ app.prepare().then(async () => {
   // ─── BACKGROUND HEARTBEAT MONITOR (Check every 10s) ─────────────────────────
   setInterval(async () => {
     const now = Date.now();
+    const staleCutoff = new Date(now - 30000);
+    const candidateIds = new Set<string>();
     for (const [studentId, lastSeen] of studentLastHeartbeat.entries()) {
       if (now - lastSeen > 30000) {
-        // Disconnected (> 30s no signal)
         studentLastHeartbeat.delete(studentId);
+        candidateIds.add(studentId);
+      }
+    }
+    try {
+      const dbStale = await prisma.student.findMany({
+        where: {
+          status: "active",
+          browserHeartbeatAt: { lt: staleCutoff },
+          exam: { status: "active", OR: [{ endTime: null }, { endTime: { gt: new Date(now) } }] },
+        },
+        select: { id: true },
+        take: 100,
+      });
+      for (const s of dbStale) candidateIds.add(s.id);
+    } catch {
+      // Ignore transient DB query errors during background monitor sweep
+    }
 
-        try {
-          const student = await prisma.student.findUnique({ where: { id: studentId } });
-          if (student && student.status === "active") {
-            const changed = await prisma.student.updateMany({
-              where: { id: studentId, status: "active" },
-              data: { status: "disconnected" },
-            });
-            if (!changed.count) continue;
+    for (const studentId of candidateIds) {
+      const memLastSeen = studentLastHeartbeat.get(studentId);
+      if (memLastSeen && now - memLastSeen <= 30000) continue;
+      try {
+        const student = await prisma.student.findUnique({
+          where: { id: studentId },
+          include: { exam: { select: { status: true, endTime: true } } },
+        });
+        const examActive = student?.exam.status === "active" && (!student.exam.endTime || student.exam.endTime.getTime() > now);
+        if (student && student.status === "active" && examActive) {
+          const lastSeenMs = student.browserHeartbeatAt?.getTime() ?? now - 30000;
+          if (now - lastSeenMs <= 30000) continue;
+          const changed = await prisma.student.updateMany({
+            where: { id: studentId, status: "active" },
+            data: { status: "disconnected" },
+          });
+          if (!changed.count) continue;
 
-            // Record heartbeat_lost proctoring event
-            await prisma.proctoringEvent.create({
-              data: {
-                studentId,
-                examId: student.examId,
-                eventType: "heartbeat_lost",
-                metadata: { lastSeen: new Date(lastSeen).toISOString() },
-              },
-            });
-
-            // Notify Teacher Dashboard
-            teacherNs.to(`exam:${student.examId}`).emit("student_presence", {
+          await prisma.proctoringEvent.create({
+            data: {
               studentId,
-              name: student.name,
-              nisn: student.nisn,
-              status: "disconnected",
-              lastSeen: new Date(lastSeen).toISOString(),
-            });
-          }
-        } catch (err) {
-          console.error(`[HeartbeatMonitor] Error updating disconnected student ${studentId}:`, err);
+              examId: student.examId,
+              eventType: "heartbeat_lost",
+              metadata: { lastSeen: new Date(lastSeenMs).toISOString() },
+            },
+          });
+
+          teacherNs.to(`exam:${student.examId}`).emit("student_presence", {
+            studentId,
+            name: student.name,
+            nisn: student.nisn,
+            status: "disconnected",
+            isLocked: student.isLocked,
+            lastSeen: new Date(lastSeenMs).toISOString(),
+          });
         }
+      } catch (err) {
+        console.error(`[HeartbeatMonitor] Error updating disconnected student ${studentId}:`, err);
       }
     }
   }, 10000);

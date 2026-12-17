@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { retrySerializable } from "@/lib/transaction-retry";
 
 export async function POST(
   req: NextRequest,
@@ -16,9 +17,10 @@ export async function POST(
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
     if (!["draft", "active"].includes(exam.status) || (exam.endTime && exam.endTime <= new Date())) return errorResponse("INVALID_STATE", "Ujian tidak menerima peserta saat ini", 409);
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await retrySerializable(() => prisma.$transaction(async (tx) => {
       const currentExam = await tx.exam.findUnique({ where: { id }, select: { status: true, startTime: true, endTime: true } });
       if (!currentExam || (currentExam.status !== "draft" && currentExam.status !== "active") || (currentExam.endTime && currentExam.endTime <= new Date())) return null;
       const status = currentExam.status === "active" ? "active" as const : "accepted" as const;
@@ -28,7 +30,7 @@ export async function POST(
         await tx.admissionHistory.createMany({ data: pending.map((student) => ({ studentId: student.id, teacherId: teacher.teacherId, action: "approved" as const })) });
       }
       return { count: changed.count, status, startTime: currentExam.startTime, endTime: currentExam.endTime };
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable" }));
     if (!updated) return errorResponse("INVALID_STATE", "Ujian tidak menerima peserta saat ini", 409);
 
     const io = (globalThis as any).io;

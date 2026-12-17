@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -27,6 +27,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     const [students, total, questions] = await Promise.all([
       prisma.student.findMany({
@@ -59,6 +60,15 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
               questionId: true,
               selectedOption: true,
               isCorrect: true,
+            },
+          },
+          proctoringEvents: {
+            orderBy: { timestamp: "desc" },
+            take: 3,
+            select: {
+              eventType: true,
+              timestamp: true,
+              metadata: true,
             },
           },
           _count: {
@@ -115,6 +125,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         lastSeen: (globalThis as any).studentLastHeartbeat?.get(s.id)
           ? new Date((globalThis as any).studentLastHeartbeat.get(s.id)).toISOString()
           : null,
+        recentViolations: s.proctoringEvents.map((ev) => ({
+          eventType: ev.eventType,
+          timestamp: ev.timestamp.toISOString(),
+          metadata: ev.metadata,
+        })),
         _count: s._count,
       };
     });

@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -21,6 +21,7 @@ export async function POST(
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     const student = await prisma.student.findUnique({
       where: { id: sid },
@@ -34,14 +35,30 @@ export async function POST(
     const parsed = kickSchema.safeParse(body);
     const reason = (parsed.success && parsed.data.reason) ? parsed.data.reason : "Dikeluarkan oleh pengawas ujian";
 
-    const updated = await prisma.student.update({
-      where: { id: sid },
-      data: {
-        status: "kicked",
-        kickedAt: new Date(),
-        kickReason: reason,
-        sessionTokenHash: "", // Invalidate student session
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const kicked = await tx.student.update({
+        where: { id: sid },
+        data: {
+          status: "kicked",
+          kickedAt: new Date(),
+          kickReason: reason,
+          sessionTokenHash: "", // Invalidate student session
+        },
+      });
+      await tx.proctoringEvent.create({
+        data: {
+          studentId: sid,
+          examId: id,
+          eventType: "reconnect",
+          metadata: {
+            action: "teacher_kick",
+            kickedByTeacherId: teacher.teacherId,
+            kickedByEmail: teacher.email,
+            reason,
+          },
+        },
+      });
+      return kicked;
     });
 
     const io = (globalThis as any).io;

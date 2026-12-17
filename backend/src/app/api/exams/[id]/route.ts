@@ -1,12 +1,13 @@
 import { retrySerializable } from "@/lib/transaction-retry";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
 import { validateQuestionSelectionCount } from "@/lib/exam-question-selection";
 import { normalizeQuestionForDb } from "@/services/question-parser";
+import { violationPolicyUpdateSchema } from "@/lib/proctoring-events";
 
 const updateExamSchema = z.object({
   title: z.string().min(3).optional(),
@@ -25,22 +26,7 @@ const updateExamSchema = z.object({
   bankId: z.string().min(1).nullable().optional(),
   bankRevision: z.number().int().positive().nullable().optional(),
   questionIds: z.array(z.string().min(1)).min(1).max(200).nullable().optional(),
-  violationPolicy: z
-    .object({
-      max_violations: z.number().int().min(1).optional(),
-      action: z.enum(["warning", "lock", "review"]).optional(),
-      detect_copy_paste: z.boolean().optional(),
-      detect_right_click: z.boolean().optional(),
-      detect_devtools: z.boolean().optional(),
-      detect_tab_switch: z.boolean().optional(),
-      detect_fullscreen_exit: z.boolean().optional(),
-      detect_screenshot: z.boolean().optional(),
-      detect_ip_change: z.boolean().optional(),
-      detect_focus_loss: z.boolean().optional(),
-      detect_split_screen: z.boolean().optional(),
-    })
-    .passthrough()
-    .optional(),
+  violationPolicy: violationPolicyUpdateSchema.optional(),
   settings: z
     .object({
       randomize_questions: z.boolean().optional(),
@@ -85,6 +71,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     return successResponse(exam);
   } catch (err: any) {
@@ -109,6 +96,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     if (exam.status === "ended" || exam.status === "archived") {
       return errorResponse("INVALID_STATE", "Ujian yang telah selesai atau diarsipkan tidak dapat diubah", 400);
@@ -287,6 +275,17 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       });
     }, { isolationLevel: "Serializable" }));
 
+    if (exam.status === "active" && updateData.violationPolicy) {
+      try {
+        (globalThis as any).io?.of("/student-session").to(`exam:${id}`).emit("violation_policy_updated", {
+          examId: id,
+          violationPolicy: updateData.violationPolicy,
+        });
+      } catch {
+        // Non-fatal socket broadcast failure
+      }
+    }
+
     return successResponse(updated);
   } catch (err: any) {
     if (err instanceof AppError) {
@@ -310,6 +309,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     if (exam._count.students > 0 || exam.status === "active" || exam.status === "ended") {
       // Soft delete: status -> archived

@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { retrySerializable } from "@/lib/transaction-retry";
 
 const rejectSchema = z.object({ reason: z.string().trim().max(500).optional().default("") });
 
@@ -19,6 +20,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
     if ((exam.status !== "draft" && exam.status !== "active") || (exam.endTime && exam.endTime <= new Date())) {
       return errorResponse("INVALID_STATE", "Ujian tidak menerima keputusan peserta saat ini", 409);
     }
@@ -27,7 +29,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!student) return errorResponse("NOT_FOUND", "Data peserta tidak ditemukan di ujian ini", 404);
     if (student.status !== "waiting") return errorResponse("INVALID_STATE", "Hanya permintaan yang menunggu dapat ditolak", 409);
 
-    const decision = await prisma.$transaction(async (tx) => {
+    const decision = await retrySerializable(() => prisma.$transaction(async (tx) => {
       const currentExam = await tx.exam.findUnique({ where: { id }, select: { status: true, endTime: true } });
       if (!currentExam || (currentExam.status !== "draft" && currentExam.status !== "active") || (currentExam.endTime && currentExam.endTime <= new Date())) return "closed" as const;
       const changed = await tx.student.updateMany({
@@ -39,7 +41,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         data: { studentId: sid, teacherId: teacher.teacherId, action: "rejected", reason: parsed.data.reason || null },
       });
       return "rejected" as const;
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable" }));
     if (decision === "closed") return errorResponse("INVALID_STATE", "Ujian tidak menerima keputusan peserta saat ini", 409);
     if (decision !== "rejected") return errorResponse("INVALID_STATE", "Hanya permintaan yang menunggu dapat ditolak", 409);
 
