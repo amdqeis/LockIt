@@ -3,6 +3,7 @@ import { AppError } from "@/lib/errors";
 import { calculateScore, calculateQuestionScore, parseOptionsList } from "./score-calculation";
 import { parseStudentAssignment, applyAssignmentToQuestions } from "@/lib/student-assignment";
 import { toChoiceLabels } from "@/lib/student-answer";
+import { isExamEnded } from "@/lib/proctoring-events";
 
 type ReviewStudent = {
   id: string;
@@ -15,12 +16,28 @@ type ReviewStudent = {
     title: string;
     durationMinutes: number;
     settings: unknown;
+    status?: string;
+    endTime?: Date | string | null;
   };
 };
 
 export async function buildStudentReview(student: ReviewStudent) {
   if (student.status !== "submitted") {
     throw new AppError("EXAM_NOT_SUBMITTED", "Review jawaban hanya dapat diakses setelah ujian selesai dikumpulkan", 400);
+  }
+
+  let examStatus = student.exam.status;
+  let examEndTime = student.exam.endTime ?? null;
+  if (examStatus === undefined) {
+    const examRecord = await prisma.exam.findUnique({
+      where: { id: student.exam.id },
+      select: { status: true, endTime: true },
+    });
+    examStatus = examRecord?.status;
+    examEndTime = examRecord?.endTime ?? null;
+  }
+  if (examStatus !== undefined && !isExamEnded({ status: examStatus, endTime: examEndTime })) {
+    throw new AppError("EXAM_STILL_ACTIVE", "Review dan kunci jawaban hanya dapat diakses setelah ujian berakhir.", 403);
   }
 
   const settings = student.exam.settings && typeof student.exam.settings === "object"

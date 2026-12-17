@@ -6,7 +6,7 @@ import { authenticateStudent } from "@/lib/middleware/auth";
 import { AppError } from "@/lib/errors";
 import { errorResponse, successResponse } from "@/lib/response";
 import { associateStudentWithBrowser, findBrowserIdentity } from "@/lib/browser-identity";
-import { canResumeStudent } from "@/lib/proctoring-events";
+import { canResumeStudent, isExamEnded } from "@/lib/proctoring-events";
 
 const PAGE_SIZE = 20;
 
@@ -116,7 +116,7 @@ export async function GET(req: NextRequest) {
         ...(showScoreToStudent ? { pendingManualCount } : {}),
         canResume,
         gradingStatus: student.gradingJob?.status,
-        canReview: student.status === "submitted" && allowAnswerReview && !isAutoGradingPending(student.gradingJob),
+        canReview: student.status === "submitted" && allowAnswerReview && isExamEnded(student.exam) && !isAutoGradingPending(student.gradingJob),
       };
     });
 
