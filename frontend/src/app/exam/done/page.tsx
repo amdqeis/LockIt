@@ -32,11 +32,13 @@ export default function ExamDonePage() {
       await post("/api/student-history");
       let cursor: string | null = null;
       let found: Result | undefined;
+      let pageCount = 0;
       do {
         const page: HistoryPage = await api(`/api/student-history${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`);
         found = page.items.find(item => item.status === "submitted" && (!studentId || item.studentId === studentId));
         cursor = page.nextCursor;
-      } while (!found && cursor && studentId);
+        pageCount += 1;
+      } while (!found && cursor && studentId && pageCount < 10);
       setResult(found || null);
     } catch (err) { if (!poll) setError(err instanceof Error ? err.message : "Hasil ujian belum dapat dimuat."); }
     finally { setLoading(false); }

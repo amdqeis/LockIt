@@ -45,10 +45,18 @@ function ArrowIcon({ back = false }: { back?: boolean }) {
   );
 }
 
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const uaPlatform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform;
+  return /Mac|iPhone|iPad/i.test(uaPlatform || navigator.platform || "");
+}
+
 function ExamLockScreen({ offline }: { offline: boolean }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const activeRef = useRef(true);
   useEffect(() => {
+    activeRef.current = true;
     const dialog = dialogRef.current;
     if (!dialog) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -57,6 +65,7 @@ function ExamLockScreen({ offline }: { offline: boolean }) {
     dialog.showModal();
     headingRef.current?.focus();
     return () => {
+      activeRef.current = false;
       if (dialog.open) dialog.close();
       document.body.style.overflow = overflow;
       if (previous?.isConnected && !previous.closest("dialog:not([open])")) previous.focus();
@@ -71,6 +80,15 @@ function ExamLockScreen({ offline }: { offline: boolean }) {
       aria-labelledby="exam-lock-title"
       aria-describedby="exam-lock-description"
       onCancel={(event) => event.preventDefault()}
+      onClose={() => {
+        if (activeRef.current && dialogRef.current && !dialogRef.current.open) {
+          try {
+            dialogRef.current.showModal();
+          } catch {
+            /* Keep locked dialog open */
+          }
+        }
+      }}
     >
       <div className="exam-lock-content">
         <svg
@@ -135,8 +153,8 @@ export default function ExamSessionPage() {
   const [saveError, setSaveError] = useState("");
   const [notice, setNotice] = useState("");
   const [warning, setWarning] = useState<{ id: string; message: string } | null>(null);
-  const [clockOffset, setClockOffset] = useState(0);
-  const [now, setNow] = useState(0);
+  const [tickPerf, setTickPerf] = useState(() => (typeof performance !== "undefined" ? performance.now() : 0));
+  const [clockBase, setClockBase] = useState<{ serverMs: number; perfMs: number } | null>(null);
   const [index, setIndex] = useState(0);
   const [flagged, setFlagged] = useState<string[]>([]);
   const [confirm, setConfirm] = useState<0 | 1 | 2>(0);
@@ -148,18 +166,36 @@ export default function ExamSessionPage() {
   const [firstCycleAcknowledged, setFirstCycleAcknowledged] = useState(false);
   const [recoveryError, setRecoveryError] = useState("");
   const [recovering, setRecovering] = useState(false);
+  const [duplicateTab, setDuplicateTab] = useState(false);
+  const [tabLockReady, setTabLockReady] = useState(false);
 
   const pending = useRef(new Map<string, string>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const inflight = useRef(new Map<string, Promise<boolean>>());
   const lockedRef = useRef(false);
+  const recoveryRequiredRef = useRef(false);
+  const needsPrepRef = useRef(false);
+  const finishedRef = useRef(false);
+  const duplicateTabRef = useRef(false);
+  const waitingStudentIdRef = useRef("");
   const pendingIncident = useRef<Incident | null>(null);
   const pendingIncidentOwner = useRef("");
+  const incidentSendingRef = useRef(false);
   const sendIncidentRef = useRef<() => Promise<void>>(async () => {});
   const answerRevision = useRef(0);
   const socket = useRef<Socket | null>(null);
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const flagOwner = useRef("");
+  const lastPrintScreenAtRef = useRef(0);
+  const flushedEndingRef = useRef(false);
+
+  const updateServerClock = useCallback((serverIso: string) => {
+    const serverMs = Date.parse(serverIso);
+    if (!Number.isFinite(serverMs)) return;
+    const perfMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    setClockBase({ serverMs, perfMs });
+    setTickPerf(perfMs);
+  }, []);
 
   const setLock = useCallback((value: boolean) => {
     lockedRef.current = value;
@@ -168,24 +204,109 @@ export default function ExamSessionPage() {
   }, []);
 
   const onRecoveryRequired = useCallback((required: boolean, cycleCount: number) => {
+    recoveryRequiredRef.current = required;
     setRecoveryRequired(required);
     setViolationCycleCount(cycleCount);
+    if (required) setConfirm(0);
+    if (cycleCount === 0) setFirstCycleAcknowledged(false);
   }, []);
 
-  const proctoring = useExamProctoring(session, locked, setLock, onRecoveryRequired);
+  const proctoring = useExamProctoring(session, locked, setLock, onRecoveryRequired, duplicateTab);
+
+  useEffect(() => {
+    recoveryRequiredRef.current = recoveryRequired;
+  }, [recoveryRequired]);
+
+  useEffect(() => {
+    needsPrepRef.current = proctoring.needsPreparation;
+  }, [proctoring.needsPreparation]);
+
+  useEffect(() => {
+    duplicateTabRef.current = duplicateTab;
+  }, [duplicateTab]);
+
+  // Single-tab enforcement per browser profile (Web Locks API + BroadcastChannel fallback)
+  const activeExamId = waiting?.exam.id;
+  const activeStudentId = waiting?.student.id;
+  useEffect(() => {
+    if (!activeExamId || !activeStudentId) return;
+    waitingStudentIdRef.current = activeStudentId;
+    const channelName = `eduquas-exam-tab:${activeExamId}:${activeStudentId}`;
+    const tabId = crypto.randomUUID();
+    let released = false;
+    let releaseLock: (() => void) | null = null;
+    let ownsLock = false;
+
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    let bc: BroadcastChannel | null = null;
+    let claimTimer: ReturnType<typeof setTimeout> | null = null;
+
+    if (typeof BroadcastChannel !== "undefined") {
+      bc = new BroadcastChannel(channelName);
+      bc.onmessage = (event) => {
+        const msg = event.data as { type?: string; tabId?: string } | null;
+        if (!msg || msg.tabId === tabId) return;
+        if (msg.type === "claim" && ownsLock) {
+          bc?.postMessage({ type: "occupied", tabId });
+        } else if (msg.type === "occupied" && !ownsLock) {
+          if (claimTimer) clearTimeout(claimTimer);
+          setDuplicateTab(true);
+          setTabLockReady(true);
+        }
+      };
+      bc.postMessage({ type: "claim", tabId });
+    }
+
+    if (locks?.request) {
+      void locks.request(channelName, { ifAvailable: true }, (lock) => {
+        if (released) return;
+        if (!lock) {
+          setDuplicateTab(true);
+          setTabLockReady(true);
+          return;
+        }
+        ownsLock = true;
+        setDuplicateTab(false);
+        setTabLockReady(true);
+        return new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
+      });
+    } else {
+      claimTimer = setTimeout(() => {
+        if (released) return;
+        ownsLock = true;
+        setTabLockReady(true);
+      }, 80);
+    }
+
+    return () => {
+      released = true;
+      if (claimTimer) clearTimeout(claimTimer);
+      releaseLock?.();
+      bc?.close();
+    };
+  }, [activeExamId, activeStudentId]);
 
   const sync = useCallback(async () => {
     const initialRevision = answerRevision.current;
     try {
       const state = await api<Waiting>("/api/exam-session/waiting");
+      waitingStudentIdRef.current = state.student.id;
       setWaiting(state);
-      setClockOffset(Date.parse(state.exam.serverTime) - Date.now());
+      updateServerClock(state.exam.serverTime);
       setOffline(false);
 
       const recovery = state.student.recoveryRequired ?? state.recoveryRequired;
       const cycle = state.student.violationCycleCount ?? state.violationCycleCount;
-      if (recovery !== undefined) setRecoveryRequired(recovery);
-      if (cycle !== undefined) setViolationCycleCount(cycle);
+      if (recovery !== undefined) {
+        recoveryRequiredRef.current = recovery;
+        setRecoveryRequired(recovery);
+      }
+      if (cycle !== undefined) {
+        setViolationCycleCount(cycle);
+        if (cycle === 0) setFirstCycleAcknowledged(false);
+      }
 
       const storageKey = `eduquas:exam-flags:${state.exam.id}:${state.student.id}`;
       if (flagOwner.current !== storageKey) {
@@ -207,7 +328,11 @@ export default function ExamSessionPage() {
         return;
       }
       if (!["active", "disconnected"].includes(state.student.status)) {
-        router.replace("/");
+        if (state.student.status === "submitted") {
+          router.replace(`/exam/done?studentId=${encodeURIComponent(state.student.id)}`);
+        } else {
+          router.replace("/");
+        }
         return;
       }
 
@@ -231,7 +356,7 @@ export default function ExamSessionPage() {
       setLock(state.student.isLocked || !!pendingIncident.current);
       if (pendingIncident.current) void sendIncidentRef.current();
 
-      if (!state.student.isLocked && !pendingIncident.current) {
+      if (!state.student.isLocked && !pendingIncident.current && !recovery) {
         const first = await api<ExamSession>("/api/exam-session?limit=200&offset=0");
         const all = [...first.questions];
         while (all.length < first.totalQuestions) {
@@ -250,29 +375,38 @@ export default function ExamSessionPage() {
         setAnswers((current) => (changedDuringLoad ? { ...saved, ...current } : saved));
         setQuestions(all);
         setSession(first);
-        setClockOffset(Date.parse(first.serverTime) - Date.now());
+        updateServerClock(first.serverTime);
 
-        const recovery = first.student.recoveryRequired ?? first.recoveryRequired;
-        const cycle = first.student.violationCycleCount ?? first.violationCycleCount;
-        if (recovery !== undefined) setRecoveryRequired(recovery);
-        if (cycle !== undefined) setViolationCycleCount(cycle);
+        const firstRecovery = first.student.recoveryRequired ?? first.recoveryRequired;
+        const firstCycle = first.student.violationCycleCount ?? first.violationCycleCount;
+        if (firstRecovery !== undefined) {
+          recoveryRequiredRef.current = firstRecovery;
+          setRecoveryRequired(firstRecovery);
+        }
+        if (firstCycle !== undefined) {
+          setViolationCycleCount(firstCycle);
+          if (firstCycle === 0) setFirstCycleAcknowledged(false);
+        }
       }
       setError("");
     } catch (err) {
       if (err instanceof ApiError && ["ALREADY_SUBMITTED", "EXAM_TIME_EXPIRED"].includes(err.code)) {
-        router.replace("/exam/done");
+        const sid = waitingStudentIdRef.current;
+        router.replace(sid ? `/exam/done?studentId=${encodeURIComponent(sid)}` : "/exam/done");
         return;
       }
       if (err instanceof ApiError && err.code === "STUDENT_LOCKED") setLock(true);
-      else {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) setLock(true);
-        else setOffline(true);
+      else if (err instanceof ApiError && err.code === "RECOVERY_REQUIRED") {
+        recoveryRequiredRef.current = true;
+        setRecoveryRequired(true);
+      } else {
+        if (!(err instanceof ApiError && (err.status === 401 || err.status === 403))) setOffline(true);
         setError(err instanceof Error ? err.message : "Sesi belum dapat dimuat.");
       }
     } finally {
       setLoading(false);
     }
-  }, [router, setLock]);
+  }, [router, setLock, updateServerClock]);
 
   useEffect(() => {
     syncRef.current = sync;
@@ -286,12 +420,10 @@ export default function ExamSessionPage() {
   }, [sync]);
 
   useEffect(() => {
-    const first = setTimeout(() => setNow(Date.now()), 0);
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => {
-      clearTimeout(first);
-      clearInterval(timer);
-    };
+    const timer = setInterval(() => {
+      if (typeof performance !== "undefined") setTickPerf(performance.now());
+    }, 1000);
+    return () => clearInterval(timer);
   }, []);
 
   const flushOne = useCallback(async (id: string): Promise<boolean> => {
@@ -307,7 +439,7 @@ export default function ExamSessionPage() {
         if (pending.current.size === 0) setSaveState("saved");
         return true;
       }
-      if (lockedRef.current) return false;
+      if (lockedRef.current || recoveryRequiredRef.current || duplicateTabRef.current) return false;
       const request = post<{ selectedOption: string | null }>("/api/exam-session/answer", {
         questionId: id,
         selectedOption: value || null,
@@ -339,7 +471,15 @@ export default function ExamSessionPage() {
   }, [flushOne]);
 
   function changeAnswer(id: string, value: string) {
-    if (lockedRef.current) return;
+    if (
+      lockedRef.current ||
+      recoveryRequiredRef.current ||
+      needsPrepRef.current ||
+      finishedRef.current ||
+      duplicateTabRef.current
+    ) {
+      return;
+    }
     answerRevision.current += 1;
     setAnswers((current) => ({ ...current, [id]: value }));
     pending.current.set(id, value);
@@ -357,7 +497,15 @@ export default function ExamSessionPage() {
   }
 
   function toggleFlag(id: string) {
-    if (lockedRef.current) return;
+    if (
+      lockedRef.current ||
+      recoveryRequiredRef.current ||
+      needsPrepRef.current ||
+      finishedRef.current ||
+      duplicateTabRef.current
+    ) {
+      return;
+    }
     const next = flagged.includes(id) ? flagged.filter((value) => value !== id) : [...flagged, id];
     setFlagged(next);
     try {
@@ -368,7 +516,15 @@ export default function ExamSessionPage() {
   }
 
   function navigateToQuestion(nextIndex: number) {
-    if (lockedRef.current) return;
+    if (
+      lockedRef.current ||
+      recoveryRequiredRef.current ||
+      needsPrepRef.current ||
+      finishedRef.current ||
+      duplicateTabRef.current
+    ) {
+      return;
+    }
     const question = questions[nextIndex];
     if (!question) return;
     setIndex(nextIndex);
@@ -391,21 +547,29 @@ export default function ExamSessionPage() {
     };
     const onOnline = () => {
       void syncRef.current().then(() => {
-        if (!lockedRef.current) void flushAll();
+        if (!lockedRef.current && !recoveryRequiredRef.current) void flushAll();
       });
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void syncRef.current();
+        if (socket.current && !socket.current.connected) socket.current.connect();
+      }
     };
     window.addEventListener("beforeunload", onUnload);
     window.addEventListener("online", onOnline);
+    window.addEventListener("pageshow", onPageShow);
     return () => {
       window.removeEventListener("beforeunload", onUnload);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("pageshow", onPageShow);
       timerMap.forEach((timer) => clearTimeout(timer));
     };
   }, [flushAll]);
 
   // Socket menerima event; HTTP memperbarui kehadiran dan status sesi.
   useEffect(() => {
-    if (!waiting?.student.id) return;
+    if (!waiting?.student.id || !tabLockReady || duplicateTab) return;
     const channel = io(`${socketOrigin()}/student-session`, {
       withCredentials: true,
       reconnection: true,
@@ -416,19 +580,21 @@ export default function ExamSessionPage() {
     let lastHeartbeat = 0;
     let stopped = false;
     const heartbeat = async () => {
-      if (stopped || heartbeatBusy || Date.now() - lastHeartbeat < 2000) return;
+      if (stopped || heartbeatBusy || duplicateTabRef.current || Date.now() - lastHeartbeat < 2000) return;
       heartbeatBusy = true;
       lastHeartbeat = Date.now();
       try {
         const result = await post<Heartbeat>("/api/exam-session/heartbeat");
         setOffline(false);
-        setClockOffset(Date.parse(result.serverTime) - Date.now());
+        updateServerClock(result.serverTime);
 
         if (result.recoveryRequired !== undefined) {
+          recoveryRequiredRef.current = result.recoveryRequired;
           setRecoveryRequired(result.recoveryRequired);
         }
         if (result.violationCycleCount !== undefined) {
           setViolationCycleCount(result.violationCycleCount);
+          if (result.violationCycleCount === 0) setFirstCycleAcknowledged(false);
         }
 
         const wasLocked = lockedRef.current;
@@ -441,7 +607,7 @@ export default function ExamSessionPage() {
         if (result.warning) setWarning(result.warning);
         if (!result.isExamActive || (wasLocked && !result.isLocked && !pendingIncident.current)) {
           await syncRef.current();
-          if (!result.isLocked) void flushAll();
+          if (!result.isLocked && !recoveryRequiredRef.current) void flushAll();
         }
       } catch (err) {
         if (err instanceof ApiError && ["ALREADY_SUBMITTED", "EXAM_TIME_EXPIRED"].includes(err.code)) void syncRef.current();
@@ -452,27 +618,40 @@ export default function ExamSessionPage() {
     channel.on("connect", () => {
       void heartbeat();
       void syncRef.current().then(() => {
-        if (!lockedRef.current) void flushAll();
+        if (!lockedRef.current && !recoveryRequiredRef.current) void flushAll();
       });
     });
 
     channel.on("student_locked", () => setLock(true));
     channel.on("student_unlocked", () => {
       if (!pendingIncident.current) setLock(false);
+      recoveryRequiredRef.current = false;
       setRecoveryRequired(false);
-      void syncRef.current();
-      void flushAll();
+      setFirstCycleAcknowledged(false);
+      void syncRef.current().then(() => {
+        if (!lockedRef.current && !recoveryRequiredRef.current) void flushAll();
+      });
     });
     channel.on("student_recovered", (data: { studentId: string; recoveredCycleCount: number }) => {
       if (data.studentId === waiting.student.id) {
+        recoveryRequiredRef.current = false;
         setRecoveryRequired(false);
+      }
+    });
+    channel.on("violation_policy_updated", (data: { examId: string; violationPolicy?: Record<string, unknown> }) => {
+      if (data?.examId === waiting.exam.id && data.violationPolicy) {
+        setSession((prev) =>
+          prev ? { ...prev, exam: { ...prev.exam, violationPolicy: data.violationPolicy! } } : prev
+        );
       }
     });
     channel.on("teacher_warning", (event: { id?: string; warningId?: string; message?: string }) => {
       if (event.message) setWarning({ id: event.id || event.warningId || "", message: event.message });
     });
     channel.on("exam_ended", () => {
-      void syncRef.current();
+      void flushAll().finally(() => {
+        void syncRef.current();
+      });
     });
     channel.on("session_unavailable", () => {
       void syncRef.current();
@@ -502,11 +681,12 @@ export default function ExamSessionPage() {
       channel.disconnect();
       socket.current = null;
     };
-  }, [waiting?.student.id, setLock, flushAll]);
+  }, [waiting?.student.id, waiting?.exam.id, tabLockReady, duplicateTab, setLock, flushAll, updateServerClock]);
 
   const sendIncident = useCallback(async () => {
     const incident = pendingIncident.current;
-    if (!incident) return;
+    if (!incident || incidentSendingRef.current) return;
+    incidentSendingRef.current = true;
     try {
       const result = await post<{ isLocked: boolean }>("/api/proctoring/event", incident);
       if (pendingIncident.current?.incidentId === incident.incidentId) {
@@ -524,10 +704,22 @@ export default function ExamSessionPage() {
           : "Status sesi telah diperbarui."
       );
       void syncRef.current();
-    } catch {
-      if (pendingIncident.current?.incidentId === incident.incidentId) {
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+        if (pendingIncident.current?.incidentId === incident.incidentId) {
+          pendingIncident.current = null;
+          try {
+            if (pendingIncidentOwner.current) localStorage.removeItem(pendingIncidentOwner.current);
+          } catch {
+            /* Storage opsional */
+          }
+        }
+        void syncRef.current();
+      } else if (pendingIncident.current?.incidentId === incident.incidentId) {
         setNotice("Sesi dijeda sementara. Menunggu koneksi untuk mengirim status kepada pengawas.");
       }
+    } finally {
+      incidentSendingRef.current = false;
     }
   }, [setLock]);
 
@@ -536,23 +728,8 @@ export default function ExamSessionPage() {
   }, [sendIncident]);
 
   useEffect(() => {
-    if (!session) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (
-        !event.isTrusted ||
-        event.repeat ||
-        lockedRef.current ||
-        session.exam.violationPolicy.detect_screenshot === false
-      )
-        return;
-      const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
-      let shortcut: Incident["metadata"]["shortcut"] | null = null;
-      if (event.key === "PrintScreen") shortcut = "print_screen";
-      else if (!isMac && event.metaKey && event.shiftKey && event.key.toLowerCase() === "s")
-        shortcut = "windows_snipping";
-      else if (isMac && event.metaKey && event.shiftKey && ["3", "4", "5"].includes(event.key))
-        shortcut = "macos_capture";
-      if (!shortcut) return;
+    if (!session || duplicateTab) return;
+    const triggerScreenshotIncident = (shortcut: Incident["metadata"]["shortcut"]) => {
       pendingIncident.current = {
         incidentId: crypto.randomUUID(),
         eventType: "screenshot",
@@ -567,16 +744,73 @@ export default function ExamSessionPage() {
       setLock(true);
       void sendIncident();
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.isTrusted) return;
+      const isMac = isMacPlatform();
+      const mod = isMac ? event.metaKey : event.ctrlKey;
+      if (mod && ["KeyP", "KeyS", "KeyU"].includes(event.code)) {
+        event.preventDefault();
+      }
+      if (
+        event.repeat ||
+        lockedRef.current ||
+        session.exam.violationPolicy.detect_screenshot === false
+      ) {
+        return;
+      }
+      let shortcut: Incident["metadata"]["shortcut"] | null = null;
+      if (event.code === "PrintScreen" || event.key === "PrintScreen") {
+        lastPrintScreenAtRef.current = Date.now();
+        shortcut = "print_screen";
+      } else if (!isMac && event.metaKey && event.shiftKey && event.code === "KeyS") {
+        shortcut = "windows_snipping";
+      } else if (isMac && event.metaKey && event.shiftKey && ["Digit3", "Digit4", "Digit5"].includes(event.code)) {
+        shortcut = "macos_capture";
+      }
+      if (!shortcut) return;
+      event.preventDefault();
+      triggerScreenshotIncident(shortcut);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (
+        !event.isTrusted ||
+        lockedRef.current ||
+        session.exam.violationPolicy.detect_screenshot === false
+      ) {
+        return;
+      }
+      if (event.code === "PrintScreen" || event.key === "PrintScreen") {
+        const nowMs = Date.now();
+        if (nowMs - lastPrintScreenAtRef.current < 250) return;
+        lastPrintScreenAtRef.current = nowMs;
+        triggerScreenshotIncident("print_screen");
+      }
+    };
+    const blockContentAction = (event: Event) => {
+      event.preventDefault();
+    };
     const retry = () => {
       void sendIncident();
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    document.addEventListener("copy", blockContentAction);
+    document.addEventListener("cut", blockContentAction);
+    document.addEventListener("paste", blockContentAction);
+    document.addEventListener("contextmenu", blockContentAction);
+    document.addEventListener("dragstart", blockContentAction);
     window.addEventListener("online", retry);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      document.removeEventListener("copy", blockContentAction);
+      document.removeEventListener("cut", blockContentAction);
+      document.removeEventListener("paste", blockContentAction);
+      document.removeEventListener("contextmenu", blockContentAction);
+      document.removeEventListener("dragstart", blockContentAction);
       window.removeEventListener("online", retry);
     };
-  }, [session, sendIncident, setLock]);
+  }, [session, duplicateTab, sendIncident, setLock]);
 
   async function handleRecover() {
     if (recovering) return;
@@ -587,6 +821,7 @@ export default function ExamSessionPage() {
       if (!result.success) {
         setRecoveryError(result.message || "Pemulihan belum berhasil.");
       } else {
+        recoveryRequiredRef.current = false;
         setRecoveryRequired(false);
         if (result.isLocked) {
           setLock(true);
@@ -601,7 +836,16 @@ export default function ExamSessionPage() {
   }
 
   async function submit() {
-    if (submitting || lockedRef.current) return;
+    if (
+      submitting ||
+      lockedRef.current ||
+      recoveryRequiredRef.current ||
+      needsPrepRef.current ||
+      finishedRef.current ||
+      duplicateTabRef.current
+    ) {
+      return;
+    }
     setSubmitting(true);
     try {
       if (!(await flushAll())) {
@@ -610,12 +854,15 @@ export default function ExamSessionPage() {
         setSaveError("Jawaban belum tersimpan. Periksa koneksi dan coba lagi.");
         return;
       }
-      if (lockedRef.current) return;
+      if (lockedRef.current || recoveryRequiredRef.current) return;
       await post("/api/exam-session/submit");
       try {
         if (flagOwner.current) localStorage.removeItem(flagOwner.current);
       } catch {
         /* Storage opsional */
+      }
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
       }
       router.replace(`/exam/done?studentId=${encodeURIComponent(waiting?.student.id || "")}`);
     } catch (err) {
@@ -627,7 +874,10 @@ export default function ExamSessionPage() {
   }
 
   const end = waiting?.exam.endTime ? Date.parse(waiting.exam.endTime) : null;
-  const remaining = end && now ? Math.max(0, Math.floor((end - (now + clockOffset)) / 1000)) : null;
+  const currentServerMs = clockBase
+    ? clockBase.serverMs + Math.max(0, tickPerf - clockBase.perfMs)
+    : null;
+  const remaining = end && currentServerMs !== null ? Math.max(0, Math.floor((end - currentServerMs) / 1000)) : null;
   const finished =
     !!waiting &&
     (["ended", "archived"].includes(waiting.exam.status) ||
@@ -635,13 +885,22 @@ export default function ExamSessionPage() {
       remaining === 0);
 
   useEffect(() => {
+    finishedRef.current = finished;
+  }, [finished]);
+
+  useEffect(() => {
+    if (remaining !== null && remaining <= 5 && !flushedEndingRef.current && pending.current.size > 0) {
+      flushedEndingRef.current = true;
+      void flushAll();
+    }
     if (remaining === 0) {
+      void flushAll();
       const timer = setTimeout(() => {
         void syncRef.current();
       }, 1200);
       return () => clearTimeout(timer);
     }
-  }, [remaining]);
+  }, [remaining, flushAll]);
 
   useEffect(() => {
     if (loading || session?.exam.settings.display_mode !== "all_at_once" || !questions.length) return;
@@ -701,6 +960,17 @@ export default function ExamSessionPage() {
   const showBlackout = !locked && recoveryRequired;
   const showCycleOneWarning = !locked && !showBlackout && violationCycleCount === 1 && !firstCycleAcknowledged;
   const showPreparation = !locked && !showBlackout && !showCycleOneWarning && proctoring.needsPreparation;
+  const hideWorkspace = showBlackout || showPreparation || duplicateTab;
+  const confirmOpen = !locked && confirm !== 0 && !showBlackout && !showPreparation && !showCycleOneWarning && !finished && !duplicateTab;
+
+  if (duplicateTab) {
+    return (
+      <main className="state-page" role="alert">
+        <h1>Sesi terbuka di tab lain</h1>
+        <p>Ujian hanya dapat dikerjakan pada satu tab atau jendela browser dalam satu waktu. Tutup tab ini dan lanjutkan pada tab ujian sebelumnya.</p>
+      </main>
+    );
+  }
 
   return (
     <motion.main
@@ -801,25 +1071,27 @@ export default function ExamSessionPage() {
         </div>
       )}
 
-      {questions.length > 0 && (
-        <ExamWorkspace
-          mode="taking"
-          questions={questions}
-          currentIndex={index}
-          onSelectIndex={navigateToQuestion}
-          displayMode={session?.exam.settings.display_mode ?? "one_by_one"}
-          answers={answers}
-          onChangeAnswer={changeAnswer}
-          flagged={flagged}
-          onToggleFlag={toggleFlag}
-          disabled={locked || finished || showBlackout || showPreparation}
-          onOpenSubmit={() => setConfirm(1)}
-        />
+      {!hideWorkspace && questions.length > 0 && (
+        <div inert={locked || showCycleOneWarning || undefined}>
+          <ExamWorkspace
+            mode="taking"
+            questions={questions}
+            currentIndex={index}
+            onSelectIndex={navigateToQuestion}
+            displayMode={session?.exam.settings.display_mode ?? "one_by_one"}
+            answers={answers}
+            onChangeAnswer={changeAnswer}
+            flagged={flagged}
+            onToggleFlag={toggleFlag}
+            disabled={locked || finished || showBlackout || showPreparation || showCycleOneWarning}
+            onOpenSubmit={() => setConfirm(1)}
+          />
+        </div>
       )}
 
       {/* Dialog Konfirmasi Submit */}
       <Dialog
-        open={confirm !== 0}
+        open={confirmOpen}
         title={confirm === 1 ? "Periksa sebelum mengumpulkan" : "Yakin ingin mengumpulkan?"}
         onClose={() => {
           if (!submitting) setConfirm(0);
