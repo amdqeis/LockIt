@@ -56,14 +56,14 @@ export async function recordBoundHeartbeat(session: NonNullable<ReturnType<typeo
 
 export function publishStudentHeartbeat(examId: string, student: Pick<HeartbeatRow, "studentId" | "name" | "nisn" | "status" | "isLocked" | "serverTime">) {
   const runtime = globalThis as any;
-  const time = student.serverTime.getTime();
+  const nowMs = Date.now();
   const lastSeen = runtime.studentLastHeartbeat?.get(student.studentId) ?? 0;
-  if (time <= lastSeen) return;
-  runtime.studentLastHeartbeat?.set(student.studentId, time);
+  if (nowMs < lastSeen) return;
+  runtime.studentLastHeartbeat?.set(student.studentId, nowMs);
   try {
     runtime.io?.of("/teacher-dashboard").to(`exam:${examId}`).emit("student_presence", {
       studentId: student.studentId, name: student.name, nisn: student.nisn,
-      status: student.status, isLocked: student.isLocked, lastSeen: student.serverTime.toISOString(),
+      status: student.status, isLocked: student.isLocked, lastSeen: new Date(nowMs).toISOString(),
     });
   } catch {
     // Presence notification can be recovered by polling the monitoring view.
