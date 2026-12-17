@@ -5,7 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { generateStudentSessionToken, verifyStudentSessionToken, hashStudentToken } from "@/lib/auth";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
-import { getClientIp } from "@/lib/rate-limit";
+import { getClientIp, getTrustedClientIp } from "@/lib/rate-limit";
 import { checkAdmissionIdentity, checkAdmissionNetwork, recordAdmissionFailure } from "@/lib/admission-rate-limit";
 import { createRequestLogger } from "@/lib/logger";
 import { findBrowserIdentity, hashBrowserToken, linkStudentToBrowser, setBrowserIdentityCookie } from "@/lib/browser-identity";
@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
   const log = createRequestLogger(req.headers.get("x-request-id") ?? undefined);
   try {
     const clientIp = getClientIp(req.headers);
+    const trustedIp = getTrustedClientIp(req.headers);
     const userAgent = req.headers.get("user-agent") || null;
     log.info("Student join attempt", { ip: clientIp });
 
@@ -56,6 +57,9 @@ export async function POST(req: NextRequest) {
     const identityLimit = checkAdmissionIdentity(
       browser ? `browser:${browser.id}` : `student:${clientIp}|${normalizedCode}|${nisn}`, "join");
     if (identityLimit) return identityLimit;
+    if (browser && browser.lastStudentNisn && browser.lastStudentNisn !== nisn) {
+      browser = null;
+    }
 
     // Find Exam by access code (case-insensitive)
     const exam = await prisma.exam.findUnique({ where: { accessCode: normalizedCode } });
@@ -97,7 +101,7 @@ export async function POST(req: NextRequest) {
         throw new AppError("EXAM_TIME_EXPIRED", "Waktu pengerjaan ujian telah berakhir", 400);
       }
 
-      if (existingPayload?.examId === exam.id) {
+      if (existingPayload?.examId === exam.id && existingPayload.nisn === nisn) {
         const existing = await tx.student.findUnique({ where: { id: existingPayload.studentId }, select: { status: true } });
         if (existing?.status === "submitted") {
           throw new AppError("ALREADY_SUBMITTED", "NISN ini telah menyelesaikan dan mengumpulkan ujian", 403);
@@ -122,16 +126,20 @@ export async function POST(req: NextRequest) {
 
       const prior = lease.studentId ? await tx.student.findUnique({
         where: { id: lease.studentId },
-        select: { id: true, examId: true, status: true, browserIdentityId: true, browserHeartbeatAt: true, takeoverBrowserId: true, takeoverRequestedAt: true, takeoverApprovedUntil: true, sessionTokenHash: true, exam: { select: { status: true } } },
+        select: { id: true, examId: true, status: true, browserIdentityId: true, browserHeartbeatAt: true, takeoverBrowserId: true, takeoverRequestedAt: true, takeoverApprovedUntil: true, sessionTokenHash: true, exam: { select: { status: true, endTime: true } } },
       }) : null;
       const now = new Date();
       const heartbeatCutoff = now.getTime() - STUDENT_HEARTBEAT_TIMEOUT_MS;
-      const active = prior && RESUMABLE_STUDENT_STATUSES.includes(prior.status) && ["draft", "active"].includes(prior.exam.status) ? prior : null;
+      const priorExpired = !!prior?.exam.endTime && prior.exam.endTime.getTime() <= now.getTime();
+      const active = prior && RESUMABLE_STUDENT_STATUSES.includes(prior.status) && ["draft", "active"].includes(prior.exam.status) && !priorExpired ? prior : null;
       const sameOwner = lease.ownerBrowserId === browserId;
       const reservedFor = lease.transferApprovedUntil && lease.transferApprovedUntil > now ? lease.transferBrowserId : null;
 
       if (active && active.examId !== exam.id) {
-        throw new AppError("SESSION_ACTIVE_ELSEWHERE", "NISN ini masih memiliki sesi ujian lain.", 409);
+        const canSwitchFromDraftLobby = sameOwner && active.exam.status === "draft" && ["waiting", "accepted"].includes(active.status);
+        if (!canSwitchFromDraftLobby) {
+          throw new AppError("SESSION_ACTIVE_ELSEWHERE", "NISN ini masih memiliki sesi ujian lain.", 409);
+        }
       }
       if (reservedFor && reservedFor !== browserId) {
         throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Perpindahan sesi sudah disetujui untuk browser lain.", 409);
@@ -145,6 +153,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      let takeoverApproved = false;
       if (active && !sameOwner) {
         const stillActive = lease.lastHeartbeatAt.getTime() > heartbeatCutoff ||
           (active.browserHeartbeatAt?.getTime() ?? 0) > heartbeatCutoff;
@@ -176,6 +185,7 @@ export async function POST(req: NextRequest) {
           }
           return { kind: "transfer_requested" } as const;
         }
+        takeoverApproved = true;
       } else if (!sameOwner && !prior && lease.lastHeartbeatAt.getTime() > heartbeatCutoff) {
         return { kind: "active_elsewhere" } as const;
       }
@@ -184,7 +194,7 @@ export async function POST(req: NextRequest) {
       const token = generateStudentSessionToken({ studentId, examId: exam.id, nisn });
       const sessionFields = {
         sessionTokenHash: hashStudentToken(token),
-        ipAddress: clientIp,
+        ipAddress: trustedIp === "unknown" ? previous?.ipAddress ?? null : trustedIp,
         userAgent,
         browserIdentityId: browserId,
         browserHeartbeatAt: now,
@@ -208,7 +218,7 @@ export async function POST(req: NextRequest) {
         });
         await tx.admissionHistory.create({ data: { studentId, action: "reapplied" } });
       } else {
-        const ipChanged = Boolean(previous.ipAddress) && previous.ipAddress !== clientIp;
+        const ipChanged = !takeoverApproved && trustedIp !== "unknown" && Boolean(previous.ipAddress) && previous.ipAddress !== trustedIp;
         const policy = (currentExam.violationPolicy && typeof currentExam.violationPolicy === "object" ? currentExam.violationPolicy : {}) as Record<string, unknown>;
         const limit = typeof policy.max_violations === "number" && policy.max_violations > 0 ? policy.max_violations : 3;
         const counts = ipChanged && currentExam.status === "active" && policy.detect_ip_change !== false && !previous.isLocked;
@@ -222,11 +232,16 @@ export async function POST(req: NextRequest) {
           },
         });
         await tx.proctoringEvent.create({
-          data: { studentId, examId: exam.id, eventType: "reconnect", metadata: { oldIp: previous.ipAddress, newIp: clientIp, ipChanged, reason: "rejoined_with_code" } },
+          data: {
+            studentId,
+            examId: exam.id,
+            eventType: "reconnect",
+            metadata: { oldIp: previous.ipAddress, newIp: trustedIp, ipChanged, reason: takeoverApproved ? "takeover_approved" : "rejoined_with_code" },
+          },
         });
         if (ipChanged) {
           event = await tx.proctoringEvent.create({
-            data: { studentId, examId: exam.id, eventType: "ip_change", metadata: { oldIp: previous.ipAddress, newIp: clientIp } },
+            data: { studentId, examId: exam.id, eventType: "ip_change", metadata: { oldIp: previous.ipAddress, newIp: trustedIp } },
           });
         }
       }
