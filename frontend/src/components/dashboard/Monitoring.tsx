@@ -34,7 +34,7 @@ type Snapshot = {
 };
 
 type History = {
-  events: { id: string; eventType: string; timestamp: string }[];
+  events: { id: string; eventType: string; timestamp: string; metadata?: Record<string, unknown> | null }[];
   warnings: { id: string; message: string; sentAt: string }[];
   admissionHistory: { id: string; action: string; reason: string | null; createdAt: string }[];
 };
@@ -55,6 +55,38 @@ interface FeedItem {
   title: string;
   description: string;
   time: string;
+}
+
+function formatViolationLabel(eventType: string, metadata?: Record<string, unknown> | null): string {
+  switch (eventType) {
+    case "tab_switch":
+      return "Pindah tab browser";
+    case "window_blur":
+      return metadata?.splitScreenIndication ? "Indikasi split screen" : "Kehilangan fokus jendela";
+    case "fullscreen_exit":
+      return "Keluar layar penuh";
+    case "devtools":
+      return "Shortcut DevTools";
+    case "screenshot":
+      return "Shortcut screenshot";
+    case "ip_change":
+      return "Perubahan alamat IP";
+    case "right_click":
+      return "Klik kanan";
+    case "split_screen":
+      return "Indikasi split screen";
+    case "heartbeat_lost":
+      return "Koneksi terputus";
+    default:
+      return "Pelanggaran terdeteksi";
+  }
+}
+
+function formatEventClock(iso?: string | null): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 }
 
 function getGrade(score: number): string {
@@ -295,31 +327,33 @@ export function Monitoring() {
         const initialItems: FeedItem[] = [];
         data.students.forEach((st, idx) => {
           if (st.isLocked) {
+            const latest = st.recentViolations?.[0];
             initialItems.push({
               id: `locked-${st.id}-${idx}`,
               studentName: st.name,
               type: "locked",
-              title: `${st.name} — Locked`,
-              description: "Due to repeated violations",
-              time: "Just now",
+              title: `${st.name} — Terkunci`,
+              description: latest ? formatViolationLabel(latest.eventType, latest.metadata) : "Melebihi batas pelanggaran",
+              time: formatEventClock(latest?.timestamp || st.lastSeen) || "Aktif",
             });
           } else if (st.violationCount > 0) {
+            const latest = st.recentViolations?.[0];
             initialItems.push({
               id: `viol-${st.id}-${idx}`,
               studentName: st.name,
               type: "violation",
-              title: `${st.name} — Tab switch detected`,
-              description: `${st.violationCount}th violation`,
-              time: "2 min ago",
+              title: `${st.name} — ${latest ? formatViolationLabel(latest.eventType, latest.metadata) : "Pelanggaran tercatat"}`,
+              description: `Pelanggaran ke-${st.violationCount}`,
+              time: formatEventClock(latest?.timestamp || st.lastSeen) || "Tercatat",
             });
           } else if (st.status === "submitted") {
             initialItems.push({
               id: `done-${st.id}-${idx}`,
               studentName: st.name,
               type: "completed",
-              title: `${st.name} — Completed`,
-              description: `Answered ${st.answeredCount}/${st.totalQuestions || 30}`,
-              time: "5 min ago",
+              title: `${st.name} — Selesai`,
+              description: `Terjawab ${st.answeredCount}/${st.totalQuestions || 0}`,
+              time: formatEventClock(st.submittedAt) || "Dikumpulkan",
             });
           }
         });
@@ -386,33 +420,37 @@ export function Monitoring() {
       }
     );
 
-    socket.on("student_violation", (data: { studentId?: string; studentName?: string; eventType?: string }) => {
+    socket.on("student_violation", (data: { studentId?: string; name?: string; studentName?: string; eventType?: string; event?: { eventType?: string; metadata?: Record<string, unknown> | null } }) => {
       refresh();
       const timeStr = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+      const studentName = data.name || data.studentName || "Student";
+      const eventType = data.event?.eventType || data.eventType || "";
+      const eventLabel = eventType ? formatViolationLabel(eventType, data.event?.metadata) : "Pelanggaran terdeteksi";
       setLiveFeed((prev) => [
         {
           id: `feed-viol-${Date.now()}-${Math.random()}`,
-          studentName: data.studentName || "Student",
+          studentName,
           type: "violation",
-          title: `${data.studentName || "Student"} — ${(data.eventType || "Violation").replaceAll("_", " ")}`,
-          description: "Proctoring violation recorded",
+          title: `${studentName} — ${eventLabel}`,
+          description: "Pelanggaran proctoring tercatat",
           time: timeStr,
         },
         ...prev.slice(0, 40),
       ]);
     });
 
-    socket.on("student_status_changed", (data: { studentName?: string; status?: string }) => {
+    socket.on("student_status_changed", (data: { name?: string; studentName?: string; status?: string }) => {
       refresh();
       const timeStr = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+      const studentName = data.name || data.studentName || "Student";
       if (data.status === "submitted") {
         setLiveFeed((prev) => [
           {
             id: `feed-status-${Date.now()}`,
-            studentName: data.studentName || "Student",
+            studentName,
             type: "completed",
-            title: `${data.studentName || "Student"} — Completed`,
-            description: "Quiz submitted successfully",
+            title: `${studentName} — Selesai`,
+            description: "Ujian berhasil dikumpulkan",
             time: timeStr,
           },
           ...prev.slice(0, 40),
@@ -970,8 +1008,8 @@ export function Monitoring() {
               <div className="proctor-exam-meta">
                 <h2>{snapshot.exam.title}</h2>
                 <p>
-                  {snapshot.exam.className || "CS201: Data Structures"} |{" "}
-                  {snapshot.exam.subjectName || "Computer Science"}
+                  {snapshot.exam.className || "Semua Kelas"}
+                  {snapshot.exam.subjectName ? ` | ${snapshot.exam.subjectName}` : ""}
                 </p>
               </div>
             </div>
@@ -1216,33 +1254,37 @@ export function Monitoring() {
                         <div className="proctor-card-activity">
                           {s.violationCount > 0 ? (
                             <>
-                              <span className="proctor-act-label violation">Recent Violations</span>
-                              <div className="proctor-act-row">
-                                <span className="proctor-act-item">
-                                  <span className="proctor-act-dot red" />
-                                  Switched tab ({s.violationCount}×)
-                                </span>
-                                <span className="proctor-act-time">2 min ago</span>
-                              </div>
-                              {s.violationCount > 1 && (
-                                <div className="proctor-act-row">
+                              <span className="proctor-act-label violation">
+                                Pelanggaran Terbaru ({s.violationCount}×)
+                              </span>
+                              {(s.recentViolations && s.recentViolations.length > 0
+                                ? s.recentViolations.slice(0, 2)
+                                : [{ eventType: "unknown", timestamp: s.lastSeen || "", metadata: null }]
+                              ).map((ev, evIdx) => (
+                                <div key={`${s.id}-ev-${evIdx}`} className="proctor-act-row">
                                   <span className="proctor-act-item">
                                     <span className="proctor-act-dot red" />
-                                    {isLocked ? "Multiple faces detected" : "No face detected"}
+                                    {ev.eventType === "unknown"
+                                      ? `${s.violationCount}× pelanggaran tercatat`
+                                      : formatViolationLabel(ev.eventType, ev.metadata)}
                                   </span>
-                                  <span className="proctor-act-time">5 min ago</span>
+                                  <span className="proctor-act-time">
+                                    {formatEventClock(ev.timestamp) || "Tercatat"}
+                                  </span>
                                 </div>
-                              )}
+                              ))}
                             </>
                           ) : (
                             <>
-                              <span className="proctor-act-label">Recent Activity</span>
+                              <span className="proctor-act-label">Aktivitas Terbaru</span>
                               <div className="proctor-act-row">
                                 <span className="proctor-act-item">
                                   <span className="proctor-act-dot green" />
-                                  {isOnline ? "No violations" : "Idle"}
+                                  {isOnline ? "Tidak ada pelanggaran" : "Offline / Idle"}
                                 </span>
-                                <span className="proctor-act-time">Just now</span>
+                                <span className="proctor-act-time">
+                                  {formatEventClock(s.lastSeen || s.browserHeartbeatAt) || "Aktif"}
+                                </span>
                               </div>
                             </>
                           )}
@@ -1456,13 +1498,19 @@ export function Monitoring() {
                           <div className="proctor-lobby-details">
                             <strong>{w.name}</strong>
                             <span>
-                              {snapshot.exam.className || "CS201"} | {w.nisn}
+                              {snapshot.exam.className || "Kelas"} | {w.nisn}
                             </span>
                           </div>
                         </div>
 
                         <div className="proctor-lobby-row-bottom">
-                          <span className="proctor-lobby-time">Requested at 10:18 AM</span>
+                          <span className="proctor-lobby-time">
+                            {w.takeoverRequestedAt
+                              ? `Pindah perangkat ${formatEventClock(w.takeoverRequestedAt)}`
+                              : w.joinedAt
+                              ? `Diajukan ${formatEventClock(w.joinedAt)}`
+                              : "Menunggu persetujuan"}
+                          </span>
                           <div className="proctor-lobby-row-actions">
                             <button
                               type="button"
@@ -1599,7 +1647,7 @@ export function Monitoring() {
                     {[
                       ...history.events.map((x) => ({
                         id: x.id,
-                        text: x.eventType.replaceAll("_", " "),
+                        text: formatViolationLabel(x.eventType, x.metadata),
                         date: x.timestamp,
                       })),
                       ...history.warnings.map((x) => ({

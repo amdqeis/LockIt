@@ -324,7 +324,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!isCreating && !editing) return;
     void Promise.all([staffApi<Subject[]>("/api/subjects"), staffApi<Bank[]>("/api/question-banks")])
       .then(([s, b]) => {
         setSubjects(s);
@@ -522,7 +522,10 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
           detect_fullscreen_exit: form.fullscreen,
           detect_ip_change: form.ip,
           detect_split_screen: form.splitScreen,
-          detect_right_click: false,
+          detect_right_click:
+            editing?.violationPolicy && typeof editing.violationPolicy.detect_right_click === "boolean"
+              ? editing.violationPolicy.detect_right_click
+              : false,
           detect_copy_paste: false,
         },
       };
@@ -608,7 +611,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
       ip: policy.detect_ip_change !== false,
       selectionMode: settings.question_selection?.mode || "manual",
       selectionCount: String(settings.question_selection?.count || ""),
-      focusLoss: policy.detect_focus_loss !== false && policy.detect_tab_switch !== false,
+      focusLoss: policy.detect_focus_loss !== false,
       splitScreen: policy.detect_split_screen !== false,
     });
     setActiveStep(0);
@@ -2136,8 +2139,10 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
               {([
                 ["screenshot", "Shortcut screenshot"],
                 ["devtools", "Shortcut devtools"],
-                ["focus", "Pindah tab atau kehilangan fokus"],
+                ["focus", "Perpindahan tab browser"],
+                ["focusLoss", "Kehilangan fokus jendela (blur)"],
                 ["fullscreen", "Keluar layar penuh"],
+                ["splitScreen", "Indikasi split screen"],
                 ["ip", "Perubahan alamat IP"],
               ] as const).map(([key, label]) => (
                 <label key={key} className="staff-check">
