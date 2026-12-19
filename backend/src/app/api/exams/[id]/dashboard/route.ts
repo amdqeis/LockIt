@@ -4,121 +4,70 @@ import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
 
+type OverviewRow = {
+  activeCount: number;
+  disconnectedCount: number;
+  submittedCount: number;
+  waitingCount: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  lockedCount: number;
+  totalViolations: number;
+};
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const teacher = await authenticateTeacher(req);
+    await authenticateTeacher(req);
     const { id } = await params;
 
-    const exam = await prisma.exam.findUnique({
-      where: { id },
-      include: {
-        _count: {
-          select: {
-            questions: true,
-            students: true,
+    const [exam, [overview]] = await Promise.all([
+      prisma.exam.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          title: true,
+          className: true,
+          accessCode: true,
+          durationMinutes: true,
+          scheduledStartAt: true,
+          status: true,
+          startTime: true,
+          endTime: true,
+          _count: {
+            select: {
+              questions: true,
+              students: true,
+            },
           },
         },
-      },
-    });
+      }),
+      prisma.$queryRaw<OverviewRow[]>`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'active')::int AS "activeCount",
+          COUNT(*) FILTER (WHERE status = 'disconnected')::int AS "disconnectedCount",
+          COUNT(*) FILTER (WHERE status = 'submitted')::int AS "submittedCount",
+          COUNT(*) FILTER (WHERE status = 'waiting')::int AS "waitingCount",
+          COUNT(*) FILTER (WHERE status = 'accepted')::int AS "acceptedCount",
+          COUNT(*) FILTER (WHERE status = 'rejected')::int AS "rejectedCount",
+          COUNT(*) FILTER (WHERE is_locked AND status IN ('active', 'disconnected'))::int AS "lockedCount",
+          COALESCE(SUM(violation_count), 0)::int AS "totalViolations"
+        FROM students
+        WHERE exam_id = ${id}
+      `,
+    ]);
 
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
 
-    // Parallelize all 6 independent dashboard queries to eliminate sequential latency
-    const [
-      studentStatusCounts,
-      totalViolationsResult,
-      lockedCount,
-      recentEvents,
-      recentWarnings,
-      lobbyStudents,
-    ] = await Promise.all([
-      // 1. Aggregate student counts by status
-      prisma.student.groupBy({
-        by: ["status"],
-        where: { examId: id },
-        _count: { id: true },
-      }),
-      // 2. Total violations count across all students
-      prisma.student.aggregate({
-        where: { examId: id },
-        _sum: { violationCount: true },
-      }),
-      // 3. Locked students count
-      prisma.student.count({
-        where: {
-          examId: id,
-          isLocked: true,
-          status: { in: ["active", "disconnected"] },
-        },
-      }),
-      // 4. Recent 50 proctoring events
-      prisma.proctoringEvent.findMany({
-        where: { examId: id },
-        orderBy: { timestamp: "desc" },
-        take: 50,
-        include: {
-          student: {
-            select: {
-              id: true,
-              name: true,
-              nisn: true,
-            },
-          },
-        },
-      }),
-      // 5. Recent 5 warnings
-      prisma.warning.findMany({
-        where: { examId: id },
-        orderBy: { sentAt: "desc" },
-        take: 5,
-        include: {
-          student: {
-            select: {
-              id: true,
-              name: true,
-              nisn: true,
-            },
-          },
-        },
-      }),
-      // 6. Peserta yang sedang berada di lobby (waiting atau accepted)
-      prisma.student.findMany({
-        where: {
-          examId: id,
-          status: { in: ["waiting", "accepted"] },
-        },
-        orderBy: { joinedAt: "asc" },
-        select: {
-          id: true,
-          name: true,
-          nisn: true,
-          status: true,
-          joinedAt: true,
-          acceptedAt: true,
-          ipAddress: true,
-        },
-      }),
-    ]);
-
-    let activeCount = 0;
-    let disconnectedCount = 0;
-    let submittedCount = 0;
-    let waitingCount = 0;
-    let acceptedCount = 0;
-    let rejectedCount = 0;
-
-    for (const group of studentStatusCounts) {
-      if (group.status === "active") activeCount = group._count.id;
-      else if (group.status === "disconnected") disconnectedCount = group._count.id;
-      else if (group.status === "submitted") submittedCount = group._count.id;
-      else if (group.status === "waiting") waitingCount = group._count.id;
-      else if (group.status === "accepted") acceptedCount = group._count.id;
-      else if (group.status === "rejected") rejectedCount = group._count.id;
-    }
-
-    const totalViolations = totalViolationsResult._sum.violationCount || 0;
+    const activeCount = overview?.activeCount ?? 0;
+    const disconnectedCount = overview?.disconnectedCount ?? 0;
+    const submittedCount = overview?.submittedCount ?? 0;
+    const waitingCount = overview?.waitingCount ?? 0;
+    const acceptedCount = overview?.acceptedCount ?? 0;
+    const rejectedCount = overview?.rejectedCount ?? 0;
+    const lockedCount = overview?.lockedCount ?? 0;
+    const totalViolations = overview?.totalViolations ?? 0;
 
     return successResponse({
       exam: {
@@ -127,6 +76,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         className: exam.className,
         accessCode: exam.accessCode,
         durationMinutes: exam.durationMinutes,
+        scheduledStartAt: exam.scheduledStartAt,
         status: exam.status,
         startTime: exam.startTime,
         endTime: exam.endTime,
@@ -144,34 +94,6 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         lockedCount,
         totalViolations,
       },
-      lobbyStudents: lobbyStudents.map((s) => ({
-        id: s.id,
-        name: s.name,
-        nisn: s.nisn,
-        status: s.status,
-        joinedAt: s.joinedAt.toISOString(),
-        acceptedAt: s.acceptedAt ? s.acceptedAt.toISOString() : null,
-        ipAddress: s.ipAddress,
-      })),
-      recentEvents: recentEvents.map((ev) => ({
-        id: ev.id,
-        studentId: ev.studentId,
-        studentName: ev.student.name,
-        nisn: ev.student.nisn,
-        eventType: ev.eventType,
-        durationMs: ev.durationMs,
-        metadata: ev.metadata,
-        timestamp: ev.timestamp.toISOString(),
-      })),
-      recentWarnings: recentWarnings.map((w) => ({
-        id: w.id,
-        studentId: w.studentId,
-        studentName: w.student.name,
-        nisn: w.student.nisn,
-        message: w.message,
-        sentAt: w.sentAt.toISOString(),
-        isRead: w.isRead,
-      })),
       serverTime: new Date().toISOString(),
     });
   } catch (err: any) {

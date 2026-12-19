@@ -369,3 +369,12 @@
 - Keputusan: Evaluasi lease, heartbeat dan reservasi pengawas dalam satu transaksi serializable dengan perubahan JWT dan identitas browser. Persetujuan memuat waktu permintaan yang sedang ditampilkan pengawas.
 - Alasan: Browser lama, browser tujuan, heartbeat dan persetujuan dapat berjalan bersamaan. Permintaan atau token yang sudah digantikan tidak boleh memperoleh sesi kembali lewat join atau riwayat.
 - Keputusan: Beranda yang dapat mengarahkan pengguna berdasarkan cookie dirender per permintaan. Respons API sesi dan redirect pribadi menyertakan `no-store` untuk mencegah pemakaian ulang respons oleh cache bersama.
+# 2026-12-19 — Pembatas admisi pada satu proses
+
+- Gunakan token bucket per jaringan dan tahap admisi serta batasi handler admisi aktif menjadi 32. Browser mencoba kembali pembatasan jaringan dan kapasitas dengan jitter hingga 30 detik.
+- Pilihan ini mengurangi antrean mendadak tanpa menambahkan layanan baru. Batas tetap 450 per menit ditolak karena menahan satu sekolah melewati target 30 detik. Parameter masih membutuhkan validasi alur penuh pada host sasaran.
+
+### 2026-12-19 — Batch autosave berversi, submit atomik, dan kunci per-peserta
+- Keputusan: Gunakan batch autosave `POST /api/exam-session/answer` (maksimal 50 edit per batch dengan `editId`/`baseEditId` dan upsert set-based SQL) serta submit atomik opsional `{edits}` pada `POST /api/exam-session/submit` yang menyimpan sisa edit, status `submitted`, dan satu `grading_jobs` dalam satu transaksi dengan pengecekan deadline berbasis waktu PostgreSQL sesudah kunci baris peserta (`lockExamStudent`). Ganti transaksi `Serializable` pada proctoring/recover dengan kunci per-peserta dan `maxWait: 15_000`, selaraskan Engine.IO `pingInterval`/`pingTimeout` menjadi `25s`/`20s`, serta gunakan `connection_limit=10` pada satu proses.
+- Alasan: Menghilangkan error `P2028`/SSI lintas peserta, kehilangan jawaban tertunda saat submit, konflik versi diam-diam, dan putus koneksi socket tak terduga pada beban 1.000 peserta tanpa menambah Redis/message broker atau migrasi skema baru.
+- Ditolak: Tetap memakai `Serializable` global pada proctoring/recover, upsert Prisma per-soal di dalam loop, memindahkan antrean ke layanan eksternal baru, atau menurunkan `connection_limit` ke 2–6 (memicu antrean 429 pada `reconnect_join`).

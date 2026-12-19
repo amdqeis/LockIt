@@ -10,7 +10,7 @@ import { checkAdmissionIdentity, checkAdmissionNetwork, recordAdmissionFailure }
 import { createRequestLogger } from "@/lib/logger";
 import { findBrowserIdentity, hashBrowserToken, linkStudentToBrowser, setBrowserIdentityCookie } from "@/lib/browser-identity";
 import { AppError } from "@/lib/errors";
-import { RESUMABLE_STUDENT_STATUSES, STUDENT_HEARTBEAT_TIMEOUT_MS, STUDENT_TRANSFER_WINDOW_MS } from "@/lib/student-session";
+import { acquireStudentLeaseLock, RESUMABLE_STUDENT_STATUSES, STUDENT_HEARTBEAT_TIMEOUT_MS, STUDENT_TRANSFER_WINDOW_MS } from "@/lib/student-session";
 
 const joinSchema = z.object({
   accessCode: z.string().trim().regex(/^\d{6}$/, "Kode ujian harus terdiri dari 6 angka."),
@@ -33,7 +33,6 @@ export async function POST(req: NextRequest) {
   try {
     const clientIp = getClientIp(req.headers);
     const userAgent = req.headers.get("user-agent") || null;
-    log.info("Student join attempt", { ip: clientIp });
 
     const networkLimit = checkAdmissionNetwork(clientIp, "join");
     if (networkLimit) return networkLimit;
@@ -58,7 +57,19 @@ export async function POST(req: NextRequest) {
     if (identityLimit) return identityLimit;
 
     // Find Exam by access code (case-insensitive)
-    const exam = await prisma.exam.findUnique({ where: { accessCode: normalizedCode } });
+    const exam = await prisma.exam.findUnique({
+      where: { accessCode: normalizedCode },
+      select: {
+        id: true,
+        status: true,
+        classroomId: true,
+        title: true,
+        description: true,
+        durationMinutes: true,
+        startTime: true,
+        endTime: true,
+      },
+    });
 
     if (!exam) {
       return recordAdmissionFailure(clientIp, errorResponse("EXAM_NOT_FOUND", "Ujian dengan kode akses tersebut tidak ditemukan", 404));
@@ -89,7 +100,11 @@ export async function POST(req: NextRequest) {
     const existingPayload = existingToken ? verifyStudentSessionToken(existingToken) : null;
     const browserId = browser.id;
     const result = await prisma.$transaction(async tx => {
-      const currentExam = await tx.exam.findUnique({ where: { id: exam.id } });
+      await acquireStudentLeaseLock(tx, nisn);
+      const currentExam = await tx.exam.findUnique({
+        where: { id: exam.id },
+        select: { id: true, accessCode: true, status: true, endTime: true, violationPolicy: true },
+      });
       if (!currentExam || currentExam.accessCode !== normalizedCode || !["draft", "active"].includes(currentExam.status)) {
         throw new AppError("EXAM_ENDED", "Ujian tidak lagi menerima peserta dengan kode ini.", 400);
       }
@@ -104,7 +119,19 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const previous = await tx.student.findUnique({ where: { examId_nisn: { examId: exam.id, nisn } } });
+      const previous = await tx.student.findUnique({
+        where: { examId_nisn: { examId: exam.id, nisn } },
+        select: {
+          id: true,
+          status: true,
+          browserIdentityId: true,
+          browserHeartbeatAt: true,
+          sessionTokenHash: true,
+          ipAddress: true,
+          isLocked: true,
+          violationCycleCount: true,
+        },
+      });
       if (previous?.status === "submitted") throw new AppError("ALREADY_SUBMITTED", "NISN ini telah menyelesaikan dan mengumpulkan ujian", 403);
       if (previous?.status === "kicked") throw new AppError("STUDENT_KICKED", "Kamu telah dikeluarkan dari ujian ini. Hubungi pengawas.", 403);
 
@@ -200,13 +227,33 @@ export async function POST(req: NextRequest) {
         student = await tx.student.create({
           data: { id: studentId, examId: exam.id, name, nisn, status: "waiting", ...sessionFields },
         });
-        await tx.admissionHistory.create({ data: { studentId, action: "requested" } });
+        await Promise.all([
+          tx.admissionHistory.create({ data: { studentId, action: "requested" } }),
+          newBrowserToken
+            ? tx.browserStudent.upsert({
+                where: { browserId_studentId: { browserId, studentId } },
+                create: { browserId, studentId },
+                update: {},
+              })
+            : linkStudentToBrowser(tx, browserId, studentId, student.name, nisn),
+          tx.studentBrowserLease.update({
+            where: { nisn },
+            data: { ownerBrowserId: browserId, studentId, lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+          }),
+        ]);
       } else if (previous.status === "rejected") {
         student = await tx.student.update({
           where: { id: studentId },
           data: { name, status: "waiting", acceptedAt: null, kickReason: null, ...sessionFields },
         });
-        await tx.admissionHistory.create({ data: { studentId, action: "reapplied" } });
+        await Promise.all([
+          tx.admissionHistory.create({ data: { studentId, action: "reapplied" } }),
+          linkStudentToBrowser(tx, browserId, studentId, student.name, nisn),
+          tx.studentBrowserLease.update({
+            where: { nisn },
+            data: { ownerBrowserId: browserId, studentId, lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+          }),
+        ]);
       } else {
         const ipChanged = Boolean(previous.ipAddress) && previous.ipAddress !== clientIp;
         const policy = (currentExam.violationPolicy && typeof currentExam.violationPolicy === "object" ? currentExam.violationPolicy : {}) as Record<string, unknown>;
@@ -221,22 +268,25 @@ export async function POST(req: NextRequest) {
             ...(shouldLock ? { isLocked: true } : {}),
           },
         });
-        await tx.proctoringEvent.create({
-          data: { studentId, examId: exam.id, eventType: "reconnect", metadata: { oldIp: previous.ipAddress, newIp: clientIp, ipChanged, reason: "rejoined_with_code" } },
-        });
-        if (ipChanged) {
-          event = await tx.proctoringEvent.create({
-            data: { studentId, examId: exam.id, eventType: "ip_change", metadata: { oldIp: previous.ipAddress, newIp: clientIp } },
-          });
-        }
+        const [, ipEvent] = await Promise.all([
+          tx.proctoringEvent.create({
+            data: { studentId, examId: exam.id, eventType: "reconnect", metadata: { oldIp: previous.ipAddress, newIp: clientIp, ipChanged, reason: "rejoined_with_code" } },
+          }),
+          ipChanged
+            ? tx.proctoringEvent.create({
+                data: { studentId, examId: exam.id, eventType: "ip_change", metadata: { oldIp: previous.ipAddress, newIp: clientIp } },
+              })
+            : Promise.resolve(null),
+          linkStudentToBrowser(tx, browserId, studentId, student.name, nisn),
+          tx.studentBrowserLease.update({
+            where: { nisn },
+            data: { ownerBrowserId: browserId, studentId, lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+          }),
+        ]);
+        event = ipEvent;
       }
-      await linkStudentToBrowser(tx, browserId, studentId, student.name, nisn);
-      await tx.studentBrowserLease.update({
-        where: { nisn },
-        data: { ownerBrowserId: browserId, studentId, lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
-      });
       return { kind: "joined", student, token, event, shouldLock, requested: !previous || previous.status === "rejected", initial: !previous } as const;
-    }, { isolationLevel: "Serializable" });
+    }, { maxWait: 15_000, timeout: 15_000 });
 
     const io = (globalThis as any).io;
     if (result.kind === "active_elsewhere") {
@@ -320,7 +370,8 @@ export async function POST(req: NextRequest) {
       const conflict = admissionConflict();
       return errorResponse(conflict.code, conflict.message, conflict.statusCode);
     }
-    log.error("Join error", { err: safeErrorMessage(err, "unknown") });
+    const errorCode = err && typeof err === "object" && "code" in err && typeof err.code === "string" ? err.code : undefined;
+    log.error("Join error", { code: errorCode, err: safeErrorMessage(err, "unknown") });
     return errorResponse("INTERNAL_SERVER_ERROR", safeErrorMessage(err, "Gagal bergabung ke ujian"), 500);
   }
 }

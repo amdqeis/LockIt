@@ -7,6 +7,8 @@ import { AppError } from "@/lib/errors";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { boundExamSession } from "@/services/exam-submission";
 import { publishStudentHeartbeat, recordBoundHeartbeat } from "@/services/student-heartbeat";
+import { acquireStudentLeaseLock, STUDENT_HEARTBEAT_WRITE_INTERVAL_MS } from "@/lib/student-session";
+import { retrySerializable } from "@/lib/transaction-retry";
 
 function limitHeartbeat(studentId: string) {
   return checkRateLimit(studentId, { windowMs: 60_000, max: 60, keyPrefix: "heartbeat" });
@@ -48,19 +50,66 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date();
+    const staleBefore = new Date(now.getTime() - STUDENT_HEARTBEAT_WRITE_INTERVAL_MS);
     const heartbeatAccepted = await prisma.$transaction(async tx => {
-      const changed = await tx.student.updateMany({
-        where: { id: student.id, sessionTokenHash: student.sessionTokenHash, browserIdentityId: student.browserIdentityId },
-        data: { browserHeartbeatAt: now, takeoverBrowserId: null, takeoverRequestedAt: null, takeoverApprovedUntil: null },
+      await acquireStudentLeaseLock(tx, student.nisn);
+      const current = await tx.student.findUnique({
+        where: { id: student.id },
+        select: {
+          sessionTokenHash: true,
+          browserIdentityId: true,
+          browserHeartbeatAt: true,
+          takeoverBrowserId: true,
+          takeoverRequestedAt: true,
+          takeoverApprovedUntil: true,
+        },
       });
-      if (!changed.count) return false;
-      const lease = await tx.studentBrowserLease.updateMany({
-        where: { nisn: student.nisn, ownerBrowserId: student.browserIdentityId ?? "", studentId: student.id },
-        data: { lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+      if (!current || current.sessionTokenHash !== student.sessionTokenHash || current.browserIdentityId !== student.browserIdentityId) {
+        return false;
+      }
+      const lease = await tx.studentBrowserLease.findUnique({
+        where: { nisn: student.nisn },
+        select: {
+          ownerBrowserId: true,
+          studentId: true,
+          lastHeartbeatAt: true,
+          transferBrowserId: true,
+          transferRequestedAt: true,
+          transferApprovedUntil: true,
+        },
       });
-      if (lease.count !== 1) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah dipindahkan atau berubah.", 409);
+      if (!lease || lease.ownerBrowserId !== (student.browserIdentityId ?? "") || lease.studentId !== student.id) {
+        throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah dipindahkan atau berubah.", 409);
+      }
+
+      const needsStudentWrite =
+        !current.browserHeartbeatAt ||
+        current.browserHeartbeatAt <= staleBefore ||
+        current.takeoverBrowserId !== null ||
+        current.takeoverRequestedAt !== null ||
+        current.takeoverApprovedUntil !== null;
+      const needsLeaseWrite =
+        lease.lastHeartbeatAt <= staleBefore ||
+        lease.transferBrowserId !== null ||
+        lease.transferRequestedAt !== null ||
+        lease.transferApprovedUntil !== null;
+
+      if (needsStudentWrite) {
+        const changed = await tx.student.updateMany({
+          where: { id: student.id, sessionTokenHash: student.sessionTokenHash, browserIdentityId: student.browserIdentityId },
+          data: { browserHeartbeatAt: now, takeoverBrowserId: null, takeoverRequestedAt: null, takeoverApprovedUntil: null },
+        });
+        if (!changed.count) return false;
+      }
+      if (needsLeaseWrite) {
+        const leaseChanged = await tx.studentBrowserLease.updateMany({
+          where: { nisn: student.nisn, ownerBrowserId: student.browserIdentityId ?? "", studentId: student.id },
+          data: { lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
+        });
+        if (leaseChanged.count !== 1) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah dipindahkan atau berubah.", 409);
+      }
       return true;
-    }, { isolationLevel: "Serializable" });
+    });
     if (!heartbeatAccepted) throw new AppError("SESSION_ACTIVE_ELSEWHERE", "Sesi ujian telah dipindahkan atau berubah. Muat ulang halaman.", 409);
     const [currentStudent, currentExam] = await Promise.all([
       prisma.student.findUniqueOrThrow({
@@ -87,7 +136,7 @@ export async function POST(req: NextRequest) {
       const policy = (exam.violationPolicy && typeof exam.violationPolicy === "object" ? exam.violationPolicy : {}) as Record<string, unknown>;
       const maxViolations = typeof policy.max_violations === "number" && policy.max_violations > 0 ? policy.max_violations : 3;
       const policyAction = typeof policy.action === "string" ? policy.action : "lock";
-      const ipChange = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const ipChange = await retrySerializable(() => prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const current = await tx.student.findUniqueOrThrow({ where: { id: student.id } });
         if (current.ipAddress === clientIp) return null;
         const counts = Boolean(current.ipAddress) && policy.detect_ip_change !== false && !current.isLocked;
@@ -112,7 +161,7 @@ export async function POST(req: NextRequest) {
         }) : null;
         const updated = await tx.student.findUniqueOrThrow({ where: { id: student.id } });
         return { event, student: updated, shouldLock };
-      }, { isolationLevel: "Serializable" });
+      }, { isolationLevel: "Serializable" }), { backoffMs: 25 });
       if (ipChange) {
         currentIsLocked = ipChange.student.isLocked;
         currentViolationCount = ipChange.student.violationCount;

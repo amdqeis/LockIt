@@ -17,25 +17,32 @@ export async function POST(
     const teacher = await authenticateTeacher(req);
     const { id, sid } = await params;
 
-    const exam = await prisma.exam.findUnique({ where: { id } });
+    const exam = await prisma.exam.findUnique({ where: { id }, select: { id: true, status: true } });
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
+    }
+    if (exam.status === "ended" || exam.status === "archived") {
+      return errorResponse("INVALID_STATE", "Peserta tidak dapat dikeluarkan setelah ujian selesai", 409);
     }
 
     const student = await prisma.student.findUnique({
       where: { id: sid },
+      select: { id: true, examId: true, status: true, name: true, nisn: true },
     });
 
     if (!student || student.examId !== id) {
       return errorResponse("NOT_FOUND", "Data peserta tidak ditemukan di ujian ini", 404);
+    }
+    if (student.status === "submitted") {
+      return errorResponse("INVALID_STATE", "Peserta yang sudah mengumpulkan ujian tidak dapat dikeluarkan", 409);
     }
 
     const body = await req.json().catch(() => ({}));
     const parsed = kickSchema.safeParse(body);
     const reason = (parsed.success && parsed.data.reason) ? parsed.data.reason : "Dikeluarkan oleh pengawas ujian";
 
-    const updated = await prisma.student.update({
-      where: { id: sid },
+    const changed = await prisma.student.updateMany({
+      where: { id: sid, examId: id, status: { not: "submitted" } },
       data: {
         status: "kicked",
         kickedAt: new Date(),
@@ -43,6 +50,10 @@ export async function POST(
         sessionTokenHash: "", // Invalidate student session
       },
     });
+    if (!changed.count) {
+      return errorResponse("INVALID_STATE", "Status peserta berubah sebelum dikeluarkan", 409);
+    }
+    const updated = { ...student, status: "kicked" as const };
 
     const io = (globalThis as any).io;
     if (io) {

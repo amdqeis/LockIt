@@ -28,11 +28,61 @@ async function setup(browser, options = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const saved = {};
-  const items = options.many ? Array.from({ length: 25 }, (_, index) => ({ ...questions[0], id: `many-${index}`, orderIndex: index })) : questions;
-  const state = { locked: !!options.locked, online: true };
+  const editIds = {};
+  const questionCount = options.draftCount ?? (options.many ? 25 : 0);
+  const items = questionCount ? Array.from({ length: questionCount }, (_, index) => ({ ...questions[0], id: `many-${index}`, orderIndex: index })) : questions;
+  const state = { locked: !!options.locked, online: true, dropNextAnswerAck: false, holdAutosave: !!options.draftCount };
+  const writes = { autosave: [], submit: [] };
+  if (options.draftCount) {
+    await context.addInitScript(ids => {
+      const edits = Object.fromEntries(ids.map(id => [id, { selectedOption: 'AA', editId: `edit-${id}`, baseEditId: null }]));
+      sessionStorage.setItem('eduquas:exam-draft:exam-1:student-1', JSON.stringify({ edits }));
+    }, items.map(item => item.id));
+  }
   let submitted = false;
   let receiptReads = 0;
   const end = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const applyBatch = (edits, now) => {
+    const conflicts = [];
+    for (const edit of edits) {
+      const currentEditId = editIds[edit.questionId] ?? null;
+      const currentOption = saved[edit.questionId] ?? null;
+      const incomingOption = edit.selectedOption ?? null;
+      if (currentEditId && currentEditId === edit.editId) {
+        if (currentOption === incomingOption) continue;
+        conflicts.push({ questionId: edit.questionId, currentEditId, selectedOption: currentOption });
+        continue;
+      }
+      if (currentEditId !== (edit.baseEditId ?? null)) {
+        conflicts.push({ questionId: edit.questionId, currentEditId, selectedOption: currentOption });
+      }
+    }
+    if (conflicts.length) {
+      return {
+        conflict: true,
+        answers: edits.map(e => ({
+          questionId: e.questionId,
+          selectedOption: saved[e.questionId] ?? null,
+          editId: editIds[e.questionId] ?? null,
+          savedAt: now,
+        })),
+      };
+    }
+    for (const edit of edits) {
+      if (edit.selectedOption === null || edit.selectedOption === undefined || edit.selectedOption === '') delete saved[edit.questionId];
+      else saved[edit.questionId] = edit.selectedOption;
+      editIds[edit.questionId] = edit.editId;
+    }
+    return {
+      conflict: false,
+      answers: edits.map(e => ({
+        questionId: e.questionId,
+        selectedOption: saved[e.questionId] ?? null,
+        editId: editIds[e.questionId] ?? null,
+        savedAt: now,
+      })),
+    };
+  };
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url());
     const now = new Date().toISOString();
@@ -41,11 +91,37 @@ async function setup(browser, options = {}) {
     if (url.pathname.startsWith('/api/question-banks/media/')) return options.brokenImage ? route.abort() : route.fulfill({ status: 200, contentType: 'image/png', body: image });
     if (!state.online && url.pathname.startsWith('/api/exam-session')) return route.abort();
     if (url.pathname === '/api/exam-session/waiting') return route.fulfill({ json: { success: true, data: { student: { id: 'student-1', name: 'Siswa Uji', nisn: '1234567890', status: 'active', isLocked: state.locked }, exam: { id: 'exam-1', title: 'Ujian matematika', accessCode: 'ABC123', status: 'active', durationMinutes: 60, endTime: end, serverTime: now } } } });
-    if (url.pathname === '/api/exam-session') return route.fulfill({ json: { success: true, data: { student: { id: 'student-1', name: 'Siswa Uji', nisn: '1234567890', isLocked: false }, exam: { id: 'exam-1', title: 'Ujian matematika', description: 'Persamaan dan gambar', endTime: end, settings: { display_mode: options.mode || 'one_by_one' }, violationPolicy: { detect_fullscreen_exit: false } }, questions: items, totalQuestions: items.length, hasMore: false, answers: Object.entries(saved).map(([questionId, selectedOption]) => ({ questionId, selectedOption })), serverTime: now } } });
-    if (url.pathname === '/api/exam-session/answer') { if (state.locked) return route.fulfill({ status: 423, json: { success: false, error: { code: 'STUDENT_LOCKED', message: 'Ujian terkunci.' } } }); const body = route.request().postDataJSON(); saved[body.questionId] = body.selectedOption; return route.fulfill({ json: { success: true, data: { selectedOption: body.selectedOption } } }); }
+    if (url.pathname === '/api/exam-session') return route.fulfill({ json: { success: true, data: { student: { id: 'student-1', name: 'Siswa Uji', nisn: '1234567890', isLocked: false }, exam: { id: 'exam-1', title: 'Ujian matematika', description: 'Persamaan dan gambar', endTime: end, settings: { display_mode: options.mode || 'one_by_one' }, violationPolicy: { detect_fullscreen_exit: false } }, questions: items, totalQuestions: items.length, hasMore: false, answers: Object.entries(saved).map(([questionId, selectedOption]) => ({ questionId, selectedOption, editId: editIds[questionId] ?? null })), serverTime: now } } });
+    if (url.pathname === '/api/exam-session/answer') {
+      if (state.locked) return route.fulfill({ status: 403, json: { success: false, error: { code: 'STUDENT_LOCKED', message: 'Ujian terkunci.' } } });
+      const body = route.request().postDataJSON();
+      if (Array.isArray(body?.edits)) {
+        if (state.holdAutosave) return route.fulfill({ status: 503, json: { success: false, error: { code: 'TEMPORARY', message: 'Penyimpanan tertunda.' } } });
+        assert.ok(body.edits.length <= 50, 'autosave batch size is bounded');
+        const result = applyBatch(body.edits, now);
+        if (!result.conflict) writes.autosave.push(body.edits.length);
+        if (state.dropNextAnswerAck) { state.dropNextAnswerAck = false; return route.abort('failed'); }
+        if (result.conflict) return route.fulfill({ status: 409, json: { success: false, error: { code: 'ANSWER_VERSION_CONFLICT', message: 'Konflik revisi.', details: { reload: true, answers: result.answers } } } });
+        return route.fulfill({ json: { success: true, data: { answers: result.answers } } });
+      }
+      if (editIds[body.questionId]) return route.fulfill({ status: 409, json: { success: false, error: { code: 'ANSWER_VERSION_CONFLICT', message: 'Versi berubah.', details: { reload: true } } } });
+      saved[body.questionId] = body.selectedOption;
+      return route.fulfill({ json: { success: true, data: { questionId: body.questionId, selectedOption: body.selectedOption, savedAt: now } } });
+    }
     if (url.pathname === '/api/exam-session/heartbeat') return route.fulfill({ json: { success: true, data: { isLocked: state.locked, isExamActive: true, serverTime: now, warning: null } } });
-    if (url.pathname === '/api/exam-session/submit') { submitted = true; return route.fulfill({ json: { success: true, data: {} } }); }
+    if (url.pathname === '/api/exam-session/submit') {
+      const body = route.request().postDataJSON();
+      if (Array.isArray(body?.edits) && body.edits.length > 0) {
+        assert.ok(body.edits.length <= 50, 'submit batch size is bounded');
+        const result = applyBatch(body.edits, now);
+        if (result.conflict) return route.fulfill({ status: 409, json: { success: false, error: { code: 'ANSWER_VERSION_CONFLICT', message: 'Konflik revisi.', details: { reload: true, answers: result.answers } } } });
+        writes.submit.push(body.edits.length);
+      }
+      submitted = true;
+      return route.fulfill({ json: { success: true, data: {} } });
+    }
     if (url.pathname === '/api/exam-session/receipt') {
+      if (!submitted) return route.fulfill({ status: 404, json: { success: false, error: { code: 'RECEIPT_NOT_FOUND', message: 'Belum dikumpulkan.' } } });
       const queued = receiptReads++ === 0;
       return route.fulfill({ json: { success: true, data: {
         studentId: 'student-1', studentName: 'Siswa Uji', status: 'submitted',
@@ -60,7 +136,7 @@ async function setup(browser, options = {}) {
   await page.goto(`${origin}/exam/session`);
   if (options.locked) await page.getByRole('alertdialog', { name: 'Ujian terkunci' }).waitFor();
   else await page.getByRole('heading', { name: 'Ujian matematika' }).waitFor();
-  return { page, context, saved, state, end, isSubmitted: () => submitted };
+  return { page, context, saved, editIds, state, end, writes, isSubmitted: () => submitted };
 }
 
 (async () => {
@@ -264,6 +340,44 @@ async function setup(browser, options = {}) {
     await pending.page.waitForTimeout(700);
     assert.equal(pending.saved.q1, 'AA', 'pending answer saves after unlock');
     await pending.context.close();
-    console.log('PASS: responsive navigator, neutral global timer, structured math/media, answer types, autosave, flags, submit, all-at-once, blocked storage, media failure, lock/unlock and reconnect');
+
+    // Lost ack + reload reconciliation + atomic final edits on submit + conflict reconciliation
+    const recovery = await setup(browser);
+    recovery.state.dropNextAnswerAck = true;
+    await recovery.page.locator('.choice input').first().check();
+    await recovery.page.waitForTimeout(700);
+    assert.equal(recovery.saved.q1, 'AA', 'server committed despite dropped ack');
+    await recovery.page.reload();
+    await recovery.page.getByRole('heading', { name: 'Ujian matematika' }).waitFor();
+    assert.equal(await recovery.page.locator('.choice input').first().isChecked(), true);
+    recovery.saved.q1 = 'A';
+    recovery.editIds.q1 = 'external-server-edit';
+    await recovery.page.locator('.choice input').nth(1).check();
+    await recovery.page.locator('.choice input').first().check();
+    await recovery.page.waitForTimeout(700);
+    assert.equal(recovery.saved.q1, 'A', 'stale revision must not overwrite external server revision');
+    await recovery.page.getByRole('button', { name: /^Soal 3(?:,|$)/ }).click();
+    await recovery.page.getByLabel('Jawaban Anda').fill('Kirim langsung saat submit');
+    await recovery.page.getByRole('button', { name: 'Kumpulkan jawaban' }).click();
+    await recovery.page.getByRole('button', { name: 'Lanjutkan pengumpulan' }).click();
+    await recovery.page.getByRole('button', { name: 'Ya, kumpulkan' }).click();
+    await recovery.page.waitForURL('**/exam/done?studentId=*');
+    assert.equal(recovery.isSubmitted(), true);
+    assert.equal(recovery.saved.q3, 'Kirim langsung saat submit', 'pending edit persisted atomically with submit');
+    await recovery.context.close();
+
+    const largeDraft = await setup(browser, { draftCount: 65 });
+    await largeDraft.page.getByText('Penyimpanan tertunda.').waitFor();
+    await largeDraft.page.getByRole('button', { name: /^Soal 65(?:,|$)/ }).click();
+    await largeDraft.page.getByRole('button', { name: 'Kumpulkan jawaban' }).click();
+    await largeDraft.page.getByRole('button', { name: 'Lanjutkan pengumpulan' }).click();
+    largeDraft.state.holdAutosave = false;
+    await largeDraft.page.getByRole('button', { name: 'Ya, kumpulkan' }).click();
+    await largeDraft.page.waitForURL('**/exam/done?studentId=*');
+    assert.deepEqual(largeDraft.writes, { autosave: [50], submit: [15] });
+    assert.equal(Object.keys(largeDraft.saved).length, 65);
+    await largeDraft.context.close();
+
+    console.log('PASS: responsive navigator, neutral global timer, structured math/media, answer types, autosave, flags, submit including 65 pending edits, all-at-once, blocked storage, media failure, lock/unlock and reconnect');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

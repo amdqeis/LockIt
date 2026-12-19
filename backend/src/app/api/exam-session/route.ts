@@ -3,10 +3,11 @@ import { authenticateStudent } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { sanitizeQuestionOptions } from "@/lib/student-answer";
 import { ensureStudentAssignment, applyAssignmentToQuestions } from "@/lib/student-assignment";
 
-function queryExamQuestions(examId: string) {
-  return prisma.question.findMany({
+async function queryExamQuestions(examId: string) {
+  const rows = await prisma.question.findMany({
     where: { examId },
     orderBy: { orderIndex: "asc" },
     select: {
@@ -14,6 +15,10 @@ function queryExamQuestions(examId: string) {
       imageUrl: true, imageAlt: true, hint: true, hintContent: true, options: true, points: true,
     },
   });
+  return rows.map((row) => ({
+    ...row,
+    options: sanitizeQuestionOptions(row.options),
+  }));
 }
 
 type ExamQuestions = Awaited<ReturnType<typeof queryExamQuestions>>;
@@ -80,6 +85,7 @@ export async function GET(req: NextRequest) {
         select: {
           questionId: true,
           selectedOption: true,
+          editId: true,
           updatedAt: true,
         },
       }),

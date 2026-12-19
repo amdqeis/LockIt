@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { readAttemptGrade } from "@/services/grading";
-import { gradingSummarySelect, isAutoGradingPending } from "@/services/grading-queue";
+import { gradingSummarySelect, isAutoGradingPending, publishedGrade } from "@/services/grading-queue";
 import { authenticateStudent } from "@/lib/middleware/auth";
 import { AppError } from "@/lib/errors";
 import { errorResponse, successResponse } from "@/lib/response";
 import { associateStudentWithBrowser, findBrowserIdentity } from "@/lib/browser-identity";
-import { canResumeStudent } from "@/lib/proctoring-events";
+import { canResumeStudent, isExamEnded } from "@/lib/proctoring-events";
 
 const PAGE_SIZE = 20;
 
@@ -53,7 +53,14 @@ export async function GET(req: NextRequest) {
       ...(cursor ? { cursor: { browserId_studentId: { browserId: browser.id, studentId: cursor } }, skip: 1 } : {}),
       include: {
         student: {
-          include: {
+          select: {
+            id: true,
+            name: true,
+            status: true,
+            isLocked: true,
+            joinedAt: true,
+            submittedAt: true,
+            assignedQuestions: true,
             exam: {
               select: {
                 id: true,
@@ -65,11 +72,9 @@ export async function GET(req: NextRequest) {
                 category: true,
                 subjectFolder: { select: { name: true } },
                 settings: true,
-                questions: { select: { id: true, type: true, points: true, correctAnswer: true, options: true } },
               },
             },
             gradingJob: { select: gradingSummarySelect },
-            answers: { select: { questionId: true, isCorrect: true, selectedOption: true } },
           },
         },
       },
@@ -77,6 +82,44 @@ export async function GET(req: NextRequest) {
 
     const hasMore = entries.length > PAGE_SIZE;
     const page = entries.slice(0, PAGE_SIZE);
+
+    const legacyFallbackEntries = page.filter(({ student }) => {
+      const settings = student.exam.settings && typeof student.exam.settings === "object"
+        ? student.exam.settings as Record<string, unknown>
+        : {};
+      const showScoreToStudent = settings.show_score_to_student !== false;
+      return student.status === "submitted" && showScoreToStudent && !isAutoGradingPending(student.gradingJob) && !publishedGrade(student.gradingJob);
+    });
+
+    const legacyStudentIds = legacyFallbackEntries.map(entry => entry.student.id);
+    const legacyExamIds = [...new Set(legacyFallbackEntries.map(entry => entry.student.exam.id))];
+
+    const [legacyQuestions, legacyAnswers] = legacyStudentIds.length > 0
+      ? await Promise.all([
+          prisma.question.findMany({
+            where: { examId: { in: legacyExamIds } },
+            select: { id: true, examId: true, type: true, points: true, correctAnswer: true, options: true },
+          }),
+          prisma.answer.findMany({
+            where: { studentId: { in: legacyStudentIds } },
+            select: { studentId: true, questionId: true, isCorrect: true, selectedOption: true },
+          }),
+        ])
+      : [[], []];
+
+    const questionsByExam = new Map<string, typeof legacyQuestions>();
+    for (const q of legacyQuestions) {
+      const group = questionsByExam.get(q.examId) ?? [];
+      group.push(q);
+      questionsByExam.set(q.examId, group);
+    }
+    const answersByStudent = new Map<string, typeof legacyAnswers>();
+    for (const a of legacyAnswers) {
+      const group = answersByStudent.get(a.studentId) ?? [];
+      group.push(a);
+      answersByStudent.set(a.studentId, group);
+    }
+
     const items = page.map(({ linkedAt, student }) => {
       const settings = student.exam.settings && typeof student.exam.settings === "object"
         ? student.exam.settings as Record<string, unknown>
@@ -91,7 +134,14 @@ export async function GET(req: NextRequest) {
       let score: number | null = null;
       let pendingManualCount = 0;
       if (student.status === "submitted" && showScoreToStudent) {
-        const calculated = readAttemptGrade(student, student.exam.questions);
+        const calculated = readAttemptGrade(
+          {
+            assignedQuestions: student.assignedQuestions,
+            gradingJob: student.gradingJob,
+            answers: answersByStudent.get(student.id) ?? [],
+          },
+          questionsByExam.get(student.exam.id) ?? []
+        );
         score = calculated.finalScore;
         pendingManualCount = calculated.pendingManualCount;
       }
@@ -115,8 +165,9 @@ export async function GET(req: NextRequest) {
         score,
         ...(showScoreToStudent ? { pendingManualCount } : {}),
         canResume,
+        allowAnswerReview,
         gradingStatus: student.gradingJob?.status,
-        canReview: student.status === "submitted" && allowAnswerReview && !isAutoGradingPending(student.gradingJob),
+        canReview: student.status === "submitted" && allowAnswerReview && isExamEnded(student.exam) && !isAutoGradingPending(student.gradingJob),
       };
     });
 

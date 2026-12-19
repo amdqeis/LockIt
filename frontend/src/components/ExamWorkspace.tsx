@@ -560,7 +560,17 @@ function WorkspaceQuestionItem({
                         onChange(question.id, key);
                         return;
                       }
-                      const next = new Set(value ? value.toUpperCase().split(",") : []);
+                      const allowed = new Set((question.options || []).map((opt, idx) => optionKey(opt, idx)));
+                      const next = new Set(
+                        value
+                          ? value
+                              .toUpperCase()
+                              .split(",")
+                              .map((part) => part.trim())
+                              .filter((token) => token && allowed.has(token))
+                          : []
+                      );
+                      if (!allowed.has(key)) return;
                       if (next.has(key)) next.delete(key);
                       else next.add(key);
                       onChange(question.id, [...next].sort().join(","));

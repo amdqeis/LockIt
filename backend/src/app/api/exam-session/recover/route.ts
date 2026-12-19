@@ -4,6 +4,7 @@ import { authenticateStudent } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { lockExamStudent } from "@/services/exam-submission";
 
 const recoverSchema = z.object({
   acknowledgedCycleCount: z.number().int().nonnegative(),
@@ -31,6 +32,7 @@ export async function POST(req: NextRequest) {
     const { acknowledgedCycleCount } = parsed.data;
 
     const result = await prisma.$transaction(async (tx) => {
+      await lockExamStudent(tx, student.id);
       const current = await tx.student.findUniqueOrThrow({
         where: { id: student.id },
       });
@@ -69,7 +71,7 @@ export async function POST(req: NextRequest) {
         success: true,
         current: updated,
       };
-    }, { isolationLevel: "Serializable" });
+    }, { maxWait: 15_000, timeout: 15_000 });
 
     if (result.locked) {
       return errorResponse(

@@ -46,7 +46,7 @@ export function parseStudentAssignment(raw: unknown): StudentAssignment | null {
       }
     }
   }
-  return { questionIds, optionsOrder };
+  return Object.keys(optionsOrder).length > 0 ? { questionIds, optionsOrder } : { questionIds };
 }
 
 export async function ensureStudentAssignment(student: {
@@ -95,8 +95,47 @@ export async function ensureStudentAssignment(student: {
 
   const assignment: StudentAssignment = {
     questionIds: selected.map((q) => q.id),
-    optionsOrder: Object.keys(optionsOrder).length > 0 ? optionsOrder : undefined,
+    ...(Object.keys(optionsOrder).length > 0 ? { optionsOrder } : {}),
   };
+
+  const client = prisma as unknown as {
+    $transaction?: <T>(fn: (tx: typeof prisma) => Promise<T>) => Promise<T>;
+    $queryRaw?: unknown;
+  };
+  if (typeof client.$transaction === "function" && typeof client.$queryRaw === "function") {
+    return client.$transaction(async (tx) => {
+      const txClient = tx as unknown as {
+        $queryRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+        student?: { findUnique?: typeof prisma.student.findUnique; update?: typeof prisma.student.update };
+      };
+      if (
+        typeof txClient.$queryRaw === "function" &&
+        typeof txClient.student?.findUnique === "function" &&
+        typeof txClient.student?.update === "function"
+      ) {
+        // Serialize first assignment per participant so concurrent session loads cannot diverge.
+        await txClient.$queryRaw`SELECT id FROM students WHERE id = ${student.id} FOR UPDATE`;
+        const fresh = await txClient.student.findUnique({
+          where: { id: student.id },
+          select: { assignedQuestions: true },
+        });
+        const existing = parseStudentAssignment(fresh?.assignedQuestions);
+        if (existing && existing.questionIds.length > 0) {
+          return existing;
+        }
+        await txClient.student.update({
+          where: { id: student.id },
+          data: { assignedQuestions: assignment as any },
+        });
+        return assignment;
+      }
+      await prisma.student.update({
+        where: { id: student.id },
+        data: { assignedQuestions: assignment as any },
+      });
+      return assignment;
+    });
+  }
 
   await prisma.student.update({
     where: { id: student.id },

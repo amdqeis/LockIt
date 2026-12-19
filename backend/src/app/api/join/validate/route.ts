@@ -6,6 +6,7 @@ import { getClientIp } from "@/lib/rate-limit";
 import { checkAdmissionIdentity, checkAdmissionNetwork, recordAdmissionFailure } from "@/lib/admission-rate-limit";
 import { findBrowserIdentity } from "@/lib/browser-identity";
 import { createRequestLogger } from "@/lib/logger";
+import { STUDENT_HEARTBEAT_TIMEOUT_MS } from "@/lib/student-session";
 
 // POST /api/join/validate
 // Memvalidasi kode dan kecocokan NISN dengan daftar siswa kelas tanpa menaruh NISN di URL.
@@ -91,7 +92,7 @@ export async function POST(req: NextRequest) {
       select: { id: true, examId: true, browserIdentityId: true, browserHeartbeatAt: true },
     });
     const sameBrowser = !!browser && browserStudent?.browserIdentityId === browser.id;
-    const activeElsewhere = !!browserStudent && !sameBrowser && !!browserStudent.browserHeartbeatAt && browserStudent.browserHeartbeatAt.getTime() > now.getTime() - 60_000;
+    const activeElsewhere = !!browserStudent && !sameBrowser && !!browserStudent.browserHeartbeatAt && browserStudent.browserHeartbeatAt.getTime() > now.getTime() - STUDENT_HEARTBEAT_TIMEOUT_MS;
 
     return successResponse({
       exam: {

@@ -148,12 +148,12 @@ async function scenario(count: number, openTraffic: boolean, bulkEnd = false) {
     assert.equal((await request("/api/exam-session/answer", first.cookie, { questionId: questions[0].id, selectedOption: "B" })).code, 403);
 
     const deadline = performance.now() + 120_000;
-    do {
+    while (performance.now() <= deadline) {
       const completed = await prisma.gradingJob.count({ where: { student: { examId: exam.id }, status: "completed" } });
       if (completed === count) break;
       if (performance.now() > deadline) break;
       await delay(250);
-    } while (true);
+    }
     const jobs = await prisma.gradingJob.findMany({
       where: { student: { examId: exam.id } },
       include: { student: { select: { submittedAt: true } } },
@@ -170,6 +170,13 @@ async function scenario(count: number, openTraffic: boolean, bulkEnd = false) {
     assert.ok(jobs.every(job => job.finalScore === expected.get(job.studentId) && job.pendingManualCount === 1 && job.totalQuestions === 40));
     assert.equal(await prisma.answer.count({ where: { student: { examId: exam.id } } }), count * 40);
     if (openTraffic) {
+      const accepted = (await Promise.all(autosaves)).flatMap((response, index) => response.code === 200 ? [students[index].id] : []);
+      const persisted = await prisma.answer.findMany({
+        where: { questionId: questions[39].id, selectedOption: "Manual answer saved" },
+        select: { studentId: true },
+      });
+      assert.deepEqual(new Set(persisted.map(answer => answer.studentId)), new Set(accepted), "Every acknowledged autosave must be preserved");
+      console.log(JSON.stringify({ count, workload: "autosave_integrity", acknowledged: accepted.length, persisted: persisted.length }));
       const receipt = await request("/api/exam-session/receipt", first.cookie);
       assert.equal(receipt.result?.data?.score, first.expected);
       assert.equal((await request(`/api/exam-session/receipt?studentId=${students[1].id}`, first.cookie)).code, 404);

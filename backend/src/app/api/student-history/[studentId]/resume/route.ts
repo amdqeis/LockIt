@@ -6,6 +6,7 @@ import { AppError } from "@/lib/errors";
 import { errorResponse, successResponse } from "@/lib/response";
 import { findBrowserIdentity } from "@/lib/browser-identity";
 import { canResumeStudent } from "@/lib/proctoring-events";
+import { acquireStudentLeaseLock } from "@/lib/student-session";
 
 function privateResponse(response: NextResponse): NextResponse {
   response.headers.set("Cache-Control", "private, no-store");
@@ -18,10 +19,29 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ stu
     const browser = await findBrowserIdentity(req);
     if (!browser) return privateResponse(errorResponse("BROWSER_SESSION_REQUIRED", "Riwayat browser tidak tersedia", 401));
 
+    const linkRef = await prisma.browserStudent.findUnique({
+      where: { browserId_studentId: { browserId: browser.id, studentId } },
+      select: { student: { select: { nisn: true } } },
+    });
+    if (!linkRef) return privateResponse(errorResponse("NOT_FOUND", "Riwayat ujian tidak ditemukan", 404));
+
     const { student, token } = await prisma.$transaction(async tx => {
+      await acquireStudentLeaseLock(tx, linkRef.student.nisn);
       const link = await tx.browserStudent.findUnique({
         where: { browserId_studentId: { browserId: browser.id, studentId } },
-        include: { student: { include: { exam: true } } },
+        include: {
+          student: {
+            select: {
+              id: true,
+              examId: true,
+              nisn: true,
+              status: true,
+              isLocked: true,
+              browserIdentityId: true,
+              exam: { select: { id: true, status: true, endTime: true, durationMinutes: true } },
+            },
+          },
+        },
       });
       if (!link) throw new AppError("NOT_FOUND", "Riwayat ujian tidak ditemukan", 404);
 
@@ -51,7 +71,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ stu
         update: { studentId: student.id, lastHeartbeatAt: now, transferBrowserId: null, transferRequestedAt: null, transferApprovedUntil: null },
       });
       return { student, token };
-    }, { isolationLevel: "Serializable" });
+    });
 
     const response = successResponse({
       studentId: student.id,

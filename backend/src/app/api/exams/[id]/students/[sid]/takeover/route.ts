@@ -4,7 +4,7 @@ import { authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, safeErrorMessage, successResponse } from "@/lib/response";
 import { AppError } from "@/lib/errors";
-import { RESUMABLE_STUDENT_STATUSES, STUDENT_HEARTBEAT_TIMEOUT_MS, STUDENT_TRANSFER_WINDOW_MS } from "@/lib/student-session";
+import { acquireStudentLeaseLock, RESUMABLE_STUDENT_STATUSES, STUDENT_HEARTBEAT_TIMEOUT_MS, STUDENT_TRANSFER_WINDOW_MS } from "@/lib/student-session";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string; sid: string }> }) {
   try {
@@ -13,7 +13,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const body = await req.json().catch(() => null);
     const requestedAt = typeof body?.requestedAt === "string" ? Date.parse(body.requestedAt) : NaN;
     if (!Number.isFinite(requestedAt)) return errorResponse("INVALID_TRANSFER_REQUEST", "Muat ulang monitoring dan pilih permintaan pindah yang masih aktif.", 400);
+    const studentRef = await prisma.student.findFirst({
+      where: { id: sid, examId: id },
+      select: { nisn: true },
+    });
+    if (!studentRef) return errorResponse("NOT_FOUND", "Peserta tidak ditemukan", 404);
     const result = await prisma.$transaction(async tx => {
+      await acquireStudentLeaseLock(tx, studentRef.nisn);
       const student = await tx.student.findFirst({
         where: { id: sid, examId: id, status: { in: RESUMABLE_STUDENT_STATUSES }, exam: { status: { in: ["draft", "active"] } } },
         select: { nisn: true, browserIdentityId: true, browserHeartbeatAt: true, takeoverBrowserId: true, takeoverRequestedAt: true, takeoverApprovedUntil: true },
@@ -50,7 +56,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       if (!changed.count) throw new AppError("SESSION_CHANGED", "Status sesi berubah. Muat ulang monitoring.", 409);
       await tx.admissionHistory.create({ data: { studentId: sid, teacherId: teacher.teacherId, action: "approved", reason: "Perpindahan browser disetujui pengawas" } });
       return { reservationSeconds: STUDENT_TRANSFER_WINDOW_MS / 1000 };
-    }, { isolationLevel: "Serializable" });
+    });
     if ("error" in result) {
       const message = result.error === "NOT_FOUND" ? "Peserta tidak ditemukan" : result.error === "NO_REQUEST" ? "Belum ada permintaan perpindahan browser" : result.error === "STILL_ACTIVE" ? "Browser sebelumnya masih aktif. Persetujuan baru tersedia setelah 60 detik tanpa heartbeat." : "Status sesi berubah. Muat ulang monitoring.";
       return errorResponse(String(result.error || "CONFLICT"), message, result.error === "NOT_FOUND" ? 404 : 409);

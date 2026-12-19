@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export const SCREENSHOT_SHORTCUTS = [
   "print_screen",
   "windows_snipping",
@@ -5,6 +7,96 @@ export const SCREENSHOT_SHORTCUTS = [
 ] as const;
 
 export type ScreenshotShortcut = (typeof SCREENSHOT_SHORTCUTS)[number];
+
+export const CLIENT_PROCTORING_EVENT_TYPES = [
+  "fullscreen_exit",
+  "fullscreen_denied",
+  "window_blur",
+  "tab_switch",
+  "copy_attempt",
+  "paste_attempt",
+  "right_click",
+  "devtools",
+  "reconnect",
+  "screenshot",
+  "split_screen",
+] as const;
+
+export type ClientProctoringEventType = (typeof CLIENT_PROCTORING_EVENT_TYPES)[number];
+
+export type StoredProctoringEventType = Exclude<ClientProctoringEventType, "split_screen">;
+
+export const violationPolicySchema = z.object({
+  max_violations: z.number().int().min(1).max(50).default(3),
+  action: z.enum(["warning", "lock", "review", "auto_end"]).default("lock"),
+  detect_copy_paste: z.boolean().optional(),
+  detect_right_click: z.boolean().default(true),
+  detect_devtools: z.boolean().default(true),
+  detect_tab_switch: z.boolean().default(true),
+  detect_fullscreen_exit: z.boolean().default(true),
+  detect_screenshot: z.boolean().default(true),
+  detect_ip_change: z.boolean().default(true),
+  detect_focus_loss: z.boolean().default(true),
+  detect_split_screen: z.boolean().default(true),
+});
+
+export const violationPolicyUpdateSchema = z.object({
+  max_violations: z.number().int().min(1).max(50).optional(),
+  action: z.enum(["warning", "lock", "review", "auto_end"]).optional(),
+  detect_copy_paste: z.boolean().optional(),
+  detect_right_click: z.boolean().optional(),
+  detect_devtools: z.boolean().optional(),
+  detect_tab_switch: z.boolean().optional(),
+  detect_fullscreen_exit: z.boolean().optional(),
+  detect_screenshot: z.boolean().optional(),
+  detect_ip_change: z.boolean().optional(),
+  detect_focus_loss: z.boolean().optional(),
+  detect_split_screen: z.boolean().optional(),
+});
+
+export function normalizeProctoringEventForStorage(
+  eventType: ClientProctoringEventType,
+  metadata?: Record<string, unknown>,
+  clientTimestamp?: string
+): { storedEventType: StoredProctoringEventType; metadata: Record<string, unknown> | undefined } {
+  const base = metadata ? { ...metadata } : {};
+  if (clientTimestamp) base.clientTimestamp = clientTimestamp;
+
+  if (eventType === "split_screen") {
+    return {
+      storedEventType: "window_blur",
+      metadata: {
+        ...base,
+        splitScreenIndication: true,
+        reportedEventType: "split_screen",
+      },
+    };
+  }
+
+  return {
+    storedEventType: eventType,
+    metadata: Object.keys(base).length > 0 ? base : undefined,
+  };
+}
+
+export function isMetadataWithinLimit(metadata: unknown, maxBytes = 2048): boolean {
+  if (metadata === undefined || metadata === null) return true;
+  try {
+    return Buffer.byteLength(JSON.stringify(metadata), "utf8") <= maxBytes;
+  } catch {
+    return false;
+  }
+}
+
+export function isExamEnded(
+  exam: { status: string; endTime?: Date | string | null },
+  now = new Date()
+): boolean {
+  if (["ended", "archived"].includes(exam.status)) return true;
+  if (!exam.endTime) return false;
+  const end = exam.endTime instanceof Date ? exam.endTime : new Date(exam.endTime);
+  return Number.isFinite(end.getTime()) && end.getTime() <= now.getTime();
+}
 
 export function isScreenshotDetectionEnabled(policy: unknown): boolean {
   if (!policy || typeof policy !== "object" || Array.isArray(policy)) return true;

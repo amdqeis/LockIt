@@ -1,5 +1,24 @@
+export type CanonicalAnswer = {
+  questionId: string;
+  selectedOption: string | null;
+  editId?: string | null;
+  savedAt?: string;
+  updatedAt?: string;
+};
+
 export class ApiError extends Error {
-  constructor(message: string, public code = "", public status = 0) { super(message); }
+  constructor(
+    message: string,
+    public code = "",
+    public status = 0,
+    public details?: {
+      reason?: string;
+      retryAfter?: number;
+      reload?: boolean;
+      answers?: CanonicalAnswer[];
+      conflicts?: unknown[];
+    }
+  ) { super(message); }
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -7,7 +26,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   try { response = await fetch(path, { ...options, credentials: "include", cache: "no-store" }); }
   catch { throw new ApiError("Tidak dapat terhubung. Periksa koneksi Anda.", "NETWORK_ERROR"); }
   const body = await response.json().catch(() => null);
-  if (!response.ok || !body?.success) throw new ApiError(body?.error?.message || "Permintaan tidak dapat diproses.", body?.error?.code || "", response.status);
+  if (!response.ok || !body?.success) throw new ApiError(body?.error?.message || "Permintaan tidak dapat diproses.", body?.error?.code || "", response.status, body?.error?.details);
   return body.data as T;
 }
 
@@ -73,7 +92,7 @@ export type ExamSession = {
   questions: Question[];
   totalQuestions: number;
   hasMore: boolean;
-  answers: { questionId: string; selectedOption: string | null }[];
+  answers: CanonicalAnswer[];
   serverTime: string;
   violationCount?: number;
   violationCycleCount?: number;

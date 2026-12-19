@@ -4,17 +4,22 @@ import { checkAdmissionIdentity, checkAdmissionNetwork, recordAdmissionFailure }
 import { errorResponse } from "./response";
 import { CLIENT_IP_HEADER, getClientIp, resolveClientIp } from "./rate-limit";
 
-test("shared network admits a 300-person class on both admission endpoints", () => {
+test("shared network refills admission capacity independently for each endpoint", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
   const ip = "192.0.2.31";
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 160; i++) {
     assert.equal(checkAdmissionNetwork(ip, "validate"), null);
     assert.equal(checkAdmissionNetwork(ip, "join"), null);
     assert.equal(checkAdmissionIdentity(`student:${ip}|${i}`, "join"), null);
   }
-  for (let i = 300; i < 450; i++) assert.equal(checkAdmissionNetwork(ip, "join"), null);
   const blocked = checkAdmissionNetwork(ip, "join");
   assert.equal(blocked?.status, 429);
-  assert.equal(blocked?.headers.get("ratelimit-limit"), "450");
+  assert.equal(blocked?.headers.get("ratelimit-limit"), "160");
+  assert.deepEqual((await blocked?.json()).error.details, { retryAfter: 1, reason: "network" });
+  now += 1000;
+  for (let i = 0; i < 80; i++) assert.equal(checkAdmissionNetwork(ip, "join"), null);
+  assert.equal(checkAdmissionNetwork(ip, "join")?.status, 429);
   assert.equal(checkAdmissionNetwork(ip, "validate"), null);
 });
 

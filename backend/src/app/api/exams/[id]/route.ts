@@ -7,6 +7,8 @@ import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response
 import { AppError } from "@/lib/errors";
 import { validateQuestionSelectionCount } from "@/lib/exam-question-selection";
 import { normalizeQuestionForDb } from "@/services/question-parser";
+import { scheduleExamAutoEnd } from "@/lib/scheduler";
+import { violationPolicyUpdateSchema } from "@/lib/proctoring-events";
 
 const updateExamSchema = z.object({
   title: z.string().min(3).optional(),
@@ -21,26 +23,12 @@ const updateExamSchema = z.object({
   category: z.string().trim().min(1).max(100).nullable().optional(),
   categoryNumber: z.number().int().positive().nullable().optional(),
   scheduledStartAt: z.string().datetime({ offset: true }).nullable().optional(),
+  endTime: z.string().datetime({ offset: true }).nullable().optional(),
   passingScore: z.number().int().min(0).max(100).nullable().optional(),
   bankId: z.string().min(1).nullable().optional(),
   bankRevision: z.number().int().positive().nullable().optional(),
   questionIds: z.array(z.string().min(1)).min(1).max(200).nullable().optional(),
-  violationPolicy: z
-    .object({
-      max_violations: z.number().int().min(1).optional(),
-      action: z.enum(["warning", "lock", "review"]).optional(),
-      detect_copy_paste: z.boolean().optional(),
-      detect_right_click: z.boolean().optional(),
-      detect_devtools: z.boolean().optional(),
-      detect_tab_switch: z.boolean().optional(),
-      detect_fullscreen_exit: z.boolean().optional(),
-      detect_screenshot: z.boolean().optional(),
-      detect_ip_change: z.boolean().optional(),
-      detect_focus_loss: z.boolean().optional(),
-      detect_split_screen: z.boolean().optional(),
-    })
-    .passthrough()
-    .optional(),
+  violationPolicy: violationPolicyUpdateSchema.passthrough().optional(),
   settings: z
     .object({
       randomize_questions: z.boolean().optional(),
@@ -145,7 +133,27 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       : undefined;
 
     if (exam.status === "active") {
-      // When exam is active, only violation policy and review/score display settings can be modified
+      // When exam is active, allow updating violation policy, score/review display settings, and exam end time
+      if (parsed.data.endTime !== undefined || parsed.data.durationMinutes !== undefined) {
+        const nowMs = Date.now();
+        const baseStart = exam.startTime ?? new Date(nowMs);
+        const nextEndTime = parsed.data.endTime
+          ? new Date(parsed.data.endTime)
+          : parsed.data.durationMinutes !== undefined
+          ? new Date(baseStart.getTime() + parsed.data.durationMinutes * 60_000)
+          : null;
+        if (!nextEndTime || Number.isNaN(nextEndTime.getTime()) || nextEndTime.getTime() <= nowMs) {
+          return errorResponse("VALIDATION_ERROR", "Waktu selesai ujian harus lebih besar dari waktu saat ini.", 400);
+        }
+        if (exam.startTime && nextEndTime.getTime() <= exam.startTime.getTime()) {
+          return errorResponse("VALIDATION_ERROR", "Waktu selesai harus setelah waktu mulai ujian.", 400);
+        }
+        updateData.endTime = nextEndTime;
+        const computedMinutes = Math.round((nextEndTime.getTime() - baseStart.getTime()) / 60_000);
+        if (computedMinutes >= 5 && computedMinutes <= 720) {
+          updateData.durationMinutes = computedMinutes;
+        }
+      }
       if (normalizedViolationPolicy) {
         updateData.violationPolicy = {
           ...(typeof exam.violationPolicy === "object" && exam.violationPolicy !== null ? exam.violationPolicy : {}),
@@ -286,6 +294,38 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         },
       });
     }, { isolationLevel: "Serializable" }));
+
+    if (exam.status === "active" && updateData.violationPolicy) {
+      try {
+        (globalThis as any).io?.of("/student-session").to(`exam:${id}`).emit("violation_policy_updated", {
+          examId: id,
+          violationPolicy: updateData.violationPolicy,
+        });
+      } catch {
+        // Non-fatal socket broadcast failure
+      }
+    }
+
+    if (exam.status === "active" && updateData.endTime && updated?.endTime) {
+      const io = (globalThis as any).io;
+      scheduleExamAutoEnd(id, updated.endTime, io);
+      if (io) {
+        try {
+          io.of("/teacher-dashboard").to(`exam:${id}`).emit("exam_time_updated", {
+            examId: id,
+            endTime: updated.endTime.toISOString(),
+            durationMinutes: updated.durationMinutes,
+          });
+          io.of("/student-session").to(`exam:${id}`).emit("exam_time_updated", {
+            examId: id,
+            endTime: updated.endTime.toISOString(),
+            durationMinutes: updated.durationMinutes,
+          });
+        } catch {
+          // Non-fatal socket broadcast failure
+        }
+      }
+    }
 
     return successResponse(updated);
   } catch (err: any) {

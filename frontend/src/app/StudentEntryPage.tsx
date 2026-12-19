@@ -13,6 +13,20 @@ type Step = "code" | "identity" | "confirmation" | "waiting";
 type Validation = { exam: { id: string; title: string; durationMinutes: number; status: string }; student: { name: string; classroomName: string }; session: { state: "active_elsewhere" | "saved_elsewhere" | "available" } };
 const stepNames = ["NISN", "Kode ujian", "Menunggu persetujuan"];
 
+async function admissionPost<T>(path: string, body: unknown): Promise<T> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      return await post<T>(path, body);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 429 || !["network", "capacity"].includes(error.details?.reason ?? "")) throw error;
+      const delay = Math.max(1000, (error.details?.retryAfter ?? 1) * 1000) + Math.random() * 1000;
+      if (Date.now() + delay >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export default function Home() {
   const router = useRouter();
   const [isRedirecting] = useState(() => {
@@ -126,19 +140,24 @@ export default function Home() {
   useEffect(() => {
     if (step !== "waiting" || sessionUnavailable) return;
     let active = true;
+    let refreshing = false;
     async function refresh() {
+      if (refreshing) return;
+      refreshing = true;
       try { const value = await api<Waiting>("/api/exam-session/waiting"); if (active) applyWaiting(value); }
       catch (err) {
         if (!active) return;
         if (err instanceof ApiError && err.code === "ALREADY_SUBMITTED") { moveToStep("identity"); setWaiting(null); setNotice("Ujian telah dikumpulkan. Riwayat Anda tersedia di bawah."); setRevision(value => value + 1); return; }
         if (err instanceof ApiError && err.status === 401) { setSessionUnavailable(true); setWaitingError(""); return; }
         setWaitingError(err instanceof Error ? err.message : "Status belum dapat diperbarui.");
-      }
+      } finally { refreshing = false; }
     }
-    const timer = setInterval(() => { void refresh(); }, 3000);
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => { timer = setTimeout(async () => { await refresh(); if (active) schedule(); }, 8000 + Math.random() * 4000); };
+    schedule();
     const visible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", visible);
-    return () => { active = false; clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
+    return () => { active = false; clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
   }, [step, applyWaiting, moveToStep, sessionUnavailable]);
 
   useEffect(() => {
@@ -163,7 +182,7 @@ export default function Home() {
     if (!/^\d{6}$/.test(code)) { fail("Masukkan 6 angka dari pengawas.", "code"); return; }
     setBusy(true);
     try {
-      const value = await post<Validation>("/api/join/validate", { code, nisn });
+      const value = await admissionPost<Validation>("/api/join/validate", { code, nisn });
       if (value.session.state === "active_elsewhere") { fail("NISN ini sedang digunakan di browser lain. Lanjutkan dari browser tersebut.", "code"); return; }
       setName(value.student.name); setClassroomName(value.student.classroomName); setSessionState(value.session.state); setExam(value.exam); setTransferPending(false); setAcknowledged(false); moveToStep("confirmation");
     } catch (err) { fail(err instanceof Error ? err.message : "NISN dan kode belum dapat diperiksa.", "code"); }
@@ -176,7 +195,7 @@ export default function Home() {
     if (!/^\d{10}$/.test(nisn)) { fail("NISN harus terdiri dari 10 angka.", "nisn"); return; }
     setBusy(true);
     try {
-      await post("/api/join/check-nisn", { nisn });
+      await admissionPost("/api/join/check-nisn", { nisn });
       moveToStep("code");
     } catch (err) {
       const message = err instanceof Error ? err.message : "NISN belum dapat diperiksa. Coba lagi.";
@@ -188,7 +207,7 @@ export default function Home() {
     setError("");
     if (!acknowledged) { setError("Centang pernyataan berikut sebelum mengajukan masuk."); acknowledgementRef.current?.focus(); return; }
     setBusy(true);
-    try { await post("/api/join", { accessCode: code, nisn }); await restore(); setRevision(value => value + 1); requestAnimationFrame(() => headingRef.current?.focus()); }
+    try { await admissionPost("/api/join", { accessCode: code, nisn }); await restore(); setRevision(value => value + 1); requestAnimationFrame(() => headingRef.current?.focus()); }
     catch (err) { if (err instanceof ApiError && err.code === "TRANSFER_APPROVAL_REQUIRED") setTransferPending(true); setError(err instanceof Error ? err.message : "Permintaan belum dapat dikirim."); }
     finally { setBusy(false); }
   }

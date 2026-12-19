@@ -23,16 +23,53 @@ export function readAttemptGrade(student: ReadableAttempt, questions: ScoredQues
 export async function readStudentGradingSummaries(examId: string) {
   const students = await prisma.student.findMany({
     where: { examId },
-    include: { gradingJob: { select: gradingSummarySelect }, answers: true },
+    select: {
+      id: true,
+      name: true,
+      nisn: true,
+      status: true,
+      violationCount: true,
+      submittedAt: true,
+      assignedQuestions: true,
+      gradingJob: { select: gradingSummarySelect },
+    },
   });
-  const questions = students.some(student => !student.gradingJob) ? await prisma.question.findMany({
-    where: { examId },
-    select: { id: true, points: true, type: true, correctAnswer: true, options: true },
-  }) : [];
+
+  const fallbackIds = students
+    .filter(student => !isAutoGradingPending(student.gradingJob) && !publishedGrade(student.gradingJob))
+    .map(student => student.id);
+
+  const [questions, fallbackAnswers] = fallbackIds.length > 0
+    ? await Promise.all([
+        prisma.question.findMany({
+          where: { examId },
+          select: { id: true, points: true, type: true, correctAnswer: true, options: true },
+        }),
+        prisma.answer.findMany({
+          where: { studentId: { in: fallbackIds } },
+          select: { studentId: true, questionId: true, selectedOption: true, isCorrect: true },
+        }),
+      ])
+    : [[], []];
+
+  const answersByStudent = new Map<string, ScoredAnswer[]>();
+  for (const answer of fallbackAnswers) {
+    const group = answersByStudent.get(answer.studentId) ?? [];
+    group.push(answer);
+    answersByStudent.set(answer.studentId, group);
+  }
+
   return students.map(student => ({
     studentId: student.id, name: student.name, nisn: student.nisn, status: student.status,
     violationCount: student.violationCount, submittedAt: student.submittedAt,
-    ...readAttemptGrade(student, questions),
+    ...readAttemptGrade(
+      {
+        assignedQuestions: student.assignedQuestions,
+        gradingJob: student.gradingJob,
+        answers: answersByStudent.get(student.id) ?? [],
+      },
+      questions
+    ),
   }));
 }
 

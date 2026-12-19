@@ -10,10 +10,22 @@ import {
   post,
   ApiError,
   socketOrigin,
+  type CanonicalAnswer,
   type ExamSession,
   type Question,
   type Waiting,
 } from "@/lib/api";
+import {
+  clearAttemptDraft,
+  createEditId,
+  draftStorageKey,
+  readAttemptDraft,
+  reconcileAttemptDraft,
+  rememberEditId,
+  sanitizeAnswerForQuestion,
+  writeAttemptDraft,
+  type DraftEdit,
+} from "@/lib/exam-draft";
 import { Dialog } from "@/components/Dialog";
 import Image from "next/image";
 import { useExamProctoring } from "@/lib/useExamProctoring";
@@ -149,10 +161,20 @@ export default function ExamSessionPage() {
   const [recoveryError, setRecoveryError] = useState("");
   const [recovering, setRecovering] = useState(false);
 
-  const pending = useRef(new Map<string, string>());
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const inflight = useRef(new Map<string, Promise<boolean>>());
+  const pending = useRef(new Map<string, DraftEdit>());
+  const recentEditIds = useRef<string[]>([]);
+  const serverRevisions = useRef(new Map<string, string | null>());
+  const serverValues = useRef(new Map<string, string>());
+  const questionsRef = useRef<Question[]>([]);
+  const draftOwner = useRef("");
+  const draftLoadedOwner = useRef("");
+  const batchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inflightBatch = useRef<Promise<boolean> | null>(null);
+  const flushRequested = useRef(false);
+  const flushBatchRef = useRef<() => Promise<boolean>>(async () => true);
+  const submittingRef = useRef(false);
   const lockedRef = useRef(false);
+  const recoveryRequiredRef = useRef(false);
   const pendingIncident = useRef<Incident | null>(null);
   const pendingIncidentOwner = useRef("");
   const sendIncidentRef = useRef<() => Promise<void>>(async () => {});
@@ -167,15 +189,44 @@ export default function ExamSessionPage() {
     setLocked(value);
   }, []);
 
-  const onRecoveryRequired = useCallback((required: boolean, cycleCount: number) => {
-    setRecoveryRequired(required);
-    setViolationCycleCount(cycleCount);
+  const setRecovery = useCallback((value: boolean) => {
+    recoveryRequiredRef.current = value;
+    if (value) setConfirm(0);
+    setRecoveryRequired(value);
   }, []);
+
+  const clearAttemptStorage = useCallback(() => {
+    if (draftOwner.current) clearAttemptDraft(draftOwner.current);
+    try {
+      if (flagOwner.current) localStorage.removeItem(flagOwner.current);
+    } catch {
+      /* Storage opsional */
+    }
+  }, []);
+
+  const checkReceiptAndRedirect = useCallback(async (studentIdHint?: string): Promise<boolean> => {
+    try {
+      const receipt = await api<{ studentId: string; status: string }>("/api/exam-session/receipt");
+      if (receipt?.status === "submitted") {
+        clearAttemptStorage();
+        const sid = receipt.studentId || studentIdHint || "";
+        router.replace(sid ? `/exam/done?studentId=${encodeURIComponent(sid)}` : "/exam/done");
+        return true;
+      }
+    } catch {
+      /* Belum ada bukti pengumpulan */
+    }
+    return false;
+  }, [clearAttemptStorage, router]);
+
+  const onRecoveryRequired = useCallback((required: boolean, cycleCount: number) => {
+    setRecovery(required);
+    setViolationCycleCount(cycleCount);
+  }, [setRecovery]);
 
   const proctoring = useExamProctoring(session, locked, setLock, onRecoveryRequired);
 
   const sync = useCallback(async () => {
-    const initialRevision = answerRevision.current;
     try {
       const state = await api<Waiting>("/api/exam-session/waiting");
       setWaiting(state);
@@ -184,7 +235,7 @@ export default function ExamSessionPage() {
 
       const recovery = state.student.recoveryRequired ?? state.recoveryRequired;
       const cycle = state.student.violationCycleCount ?? state.violationCycleCount;
-      if (recovery !== undefined) setRecoveryRequired(recovery);
+      if (recovery !== undefined) setRecovery(recovery);
       if (cycle !== undefined) setViolationCycleCount(cycle);
 
       const storageKey = `eduquas:exam-flags:${state.exam.id}:${state.student.id}`;
@@ -198,6 +249,27 @@ export default function ExamSessionPage() {
         }
       }
 
+      const nextDraftOwner = draftStorageKey(state.exam.id, state.student.id);
+      draftOwner.current = nextDraftOwner;
+      if (draftLoadedOwner.current !== nextDraftOwner) {
+        draftLoadedOwner.current = nextDraftOwner;
+        const stored = readAttemptDraft(nextDraftOwner);
+        stored.edits.forEach((edit, questionId) => {
+          if (!pending.current.has(questionId)) {
+            pending.current.set(questionId, edit);
+          }
+        });
+        for (const id of stored.recentEditIds) {
+          recentEditIds.current = rememberEditId(recentEditIds.current, id);
+        }
+      }
+
+      if (state.student.status === "submitted") {
+        clearAttemptStorage();
+        router.replace(`/exam/done?studentId=${encodeURIComponent(state.student.id)}`);
+        return;
+      }
+
       if (
         ["ended", "archived"].includes(state.exam.status) ||
         (state.exam.endTime && Date.parse(state.exam.endTime) <= Date.parse(state.exam.serverTime))
@@ -207,6 +279,7 @@ export default function ExamSessionPage() {
         return;
       }
       if (!["active", "disconnected"].includes(state.student.status)) {
+        clearAttemptStorage();
         router.replace("/");
         return;
       }
@@ -239,27 +312,42 @@ export default function ExamSessionPage() {
           if (!next.questions.length) throw new Error("Soal belum berhasil dimuat seluruhnya.");
           all.push(...next.questions);
         }
-        const saved: Record<string, string> = {};
-        first.answers.forEach((answer) => {
-          if (answer.selectedOption) saved[answer.questionId] = answer.selectedOption;
+
+        questionsRef.current = all;
+        const { mergedAnswers, hadConflict } = reconcileAttemptDraft({
+          questions: all,
+          serverAnswers: first.answers,
+          pending: pending.current,
+          recentEditIds: recentEditIds.current,
+          serverRevisions: serverRevisions.current,
+          serverValues: serverValues.current,
+          partial: false,
         });
-        pending.current.forEach((value, id) => {
-          saved[id] = value;
-        });
-        const changedDuringLoad = answerRevision.current !== initialRevision;
-        setAnswers((current) => (changedDuringLoad ? { ...saved, ...current } : saved));
+        writeAttemptDraft(draftOwner.current, pending.current, recentEditIds.current);
+        setAnswers(mergedAnswers);
         setQuestions(all);
         setSession(first);
         setClockOffset(Date.parse(first.serverTime) - Date.now());
 
-        const recovery = first.student.recoveryRequired ?? first.recoveryRequired;
-        const cycle = first.student.violationCycleCount ?? first.violationCycleCount;
-        if (recovery !== undefined) setRecoveryRequired(recovery);
-        if (cycle !== undefined) setViolationCycleCount(cycle);
+        const sessionRecovery = first.student.recoveryRequired ?? first.recoveryRequired;
+        const sessionCycle = first.student.violationCycleCount ?? first.violationCycleCount;
+        if (sessionRecovery !== undefined) setRecovery(sessionRecovery);
+        if (sessionCycle !== undefined) setViolationCycleCount(sessionCycle);
+
+        if (hadConflict) {
+          setNotice("Sebagian jawaban diselaraskan dengan versi terbaru dari server.");
+        }
+        if (pending.current.size > 0 && !first.student.isLocked && !sessionRecovery && !submittingRef.current) {
+          setSaveState("saving");
+          void flushBatchRef.current();
+        } else if (pending.current.size === 0 && !inflightBatch.current) {
+          setSaveState("saved");
+        }
       }
       setError("");
     } catch (err) {
       if (err instanceof ApiError && ["ALREADY_SUBMITTED", "EXAM_TIME_EXPIRED"].includes(err.code)) {
+        clearAttemptStorage();
         router.replace("/exam/done");
         return;
       }
@@ -272,7 +360,7 @@ export default function ExamSessionPage() {
     } finally {
       setLoading(false);
     }
-  }, [router, setLock]);
+  }, [clearAttemptStorage, router, setLock, setRecovery]);
 
   useEffect(() => {
     syncRef.current = sync;
@@ -294,66 +382,182 @@ export default function ExamSessionPage() {
     };
   }, []);
 
-  const flushOne = useCallback(async (id: string): Promise<boolean> => {
-    while (true) {
-      const existing = inflight.current.get(id);
-      if (existing) {
-        if (!(await existing)) return false;
-        if (inflight.current.get(id) === existing) inflight.current.delete(id);
-        continue;
+  const applyConflictPayload = useCallback((serverAnswers: CanonicalAnswer[]) => {
+    const { mergedAnswers, hadConflict } = reconcileAttemptDraft({
+      questions: questionsRef.current,
+      serverAnswers,
+      pending: pending.current,
+      recentEditIds: recentEditIds.current,
+      serverRevisions: serverRevisions.current,
+      serverValues: serverValues.current,
+      partial: true,
+    });
+    writeAttemptDraft(draftOwner.current, pending.current, recentEditIds.current);
+    setAnswers((current) => {
+      const next = { ...current };
+      for (const row of serverAnswers) {
+        if (pending.current.has(row.questionId)) {
+          next[row.questionId] = pending.current.get(row.questionId)!.selectedOption;
+        } else if (mergedAnswers[row.questionId]) {
+          next[row.questionId] = mergedAnswers[row.questionId];
+        } else {
+          delete next[row.questionId];
+        }
       }
-      const value = pending.current.get(id);
-      if (value === undefined) {
-        if (pending.current.size === 0) setSaveState("saved");
-        return true;
-      }
-      if (lockedRef.current) return false;
-      const request = post<{ selectedOption: string | null }>("/api/exam-session/answer", {
-        questionId: id,
-        selectedOption: value || null,
-      })
-        .then(() => {
-          if (pending.current.get(id) === value) pending.current.delete(id);
-          answerRevision.current += 1;
-          setSaveError("");
-          return true;
-        })
-        .catch((err) => {
-          setSaveError(err instanceof Error ? err.message : "Jawaban belum tersimpan.");
-          setSaveState("error");
-          return false;
-        });
-      inflight.current.set(id, request);
-      const ok = await request;
-      if (inflight.current.get(id) === request) inflight.current.delete(id);
-      if (!ok) return false;
+      return next;
+    });
+    if (hadConflict) {
+      setNotice("Sebagian jawaban diselaraskan dengan versi terbaru dari server.");
     }
   }, []);
 
-  const flushAll = useCallback(async () => {
-    timers.current.forEach((timer) => clearTimeout(timer));
-    timers.current.clear();
-    if (pending.current.size) setSaveState("saving");
-    const results = await Promise.all([...pending.current.keys()].map((id) => flushOne(id)));
-    return results.every(Boolean) && pending.current.size === 0;
-  }, [flushOne]);
+  const flushBatch = useCallback(async (options?: { allowDuringSubmit?: boolean; maxPendingRemaining?: number }): Promise<boolean> => {
+    if (inflightBatch.current) {
+      flushRequested.current = true;
+      return inflightBatch.current;
+    }
+
+    const allowDuringSubmit = options?.allowDuringSubmit === true;
+    const maxPendingRemaining = options?.maxPendingRemaining;
+
+    const runner = (async () => {
+      let conflictRetries = 0;
+      while (true) {
+        flushRequested.current = false;
+        if (lockedRef.current || recoveryRequiredRef.current || (!allowDuringSubmit && submittingRef.current)) {
+          return false;
+        }
+        if (typeof maxPendingRemaining === "number" && pending.current.size <= maxPendingRemaining) {
+          return true;
+        }
+
+        const batchEntries = [...pending.current.entries()].slice(0, 50);
+        if (batchEntries.length === 0) {
+          setSaveState("saved");
+          return true;
+        }
+
+        setSaveState("saving");
+        const edits = batchEntries.map(([questionId, draft]) => ({
+          questionId,
+          selectedOption: draft.selectedOption.trim() ? draft.selectedOption : null,
+          baseEditId: draft.baseEditId,
+          editId: draft.editId,
+        }));
+
+        try {
+          const response = await post<{ answers: CanonicalAnswer[] }>("/api/exam-session/answer", { edits });
+          const rows = Array.isArray(response?.answers) ? response.answers : [];
+          for (const row of rows) {
+            const canonicalValue = row.selectedOption ?? "";
+            const canonicalEditId = row.editId ?? null;
+            serverRevisions.current.set(row.questionId, canonicalEditId);
+            serverValues.current.set(row.questionId, canonicalValue);
+            const currentPending = pending.current.get(row.questionId);
+            if (currentPending) {
+              if (currentPending.editId === canonicalEditId || canonicalEditId === null) {
+                pending.current.delete(row.questionId);
+              } else {
+                currentPending.baseEditId = canonicalEditId;
+              }
+            }
+          }
+          writeAttemptDraft(draftOwner.current, pending.current, recentEditIds.current);
+          answerRevision.current += 1;
+          setSaveError("");
+
+          if (pending.current.size === 0 && !flushRequested.current) {
+            setSaveState("saved");
+            return true;
+          }
+        } catch (err) {
+          if (err instanceof ApiError) {
+            if (err.code === "STUDENT_LOCKED") {
+              setLock(true);
+              setSaveError("");
+              return false;
+            }
+            if (err.code === "RECOVERY_REQUIRED") {
+              setRecovery(true);
+              setSaveError("");
+              return false;
+            }
+            if (err.code === "ALREADY_SUBMITTED" || err.code === "EXAM_TIME_EXPIRED") {
+              if (!(await checkReceiptAndRedirect())) {
+                void syncRef.current();
+              }
+              return false;
+            }
+            if (err.code === "SESSION_ACTIVE_ELSEWHERE") {
+              setSaveError(err.message);
+              setSaveState("error");
+              void syncRef.current();
+              return false;
+            }
+            if (err.status === 409 && (err.code === "ANSWER_VERSION_CONFLICT" || err.details?.reload)) {
+              if (Array.isArray(err.details?.answers) && conflictRetries < 2) {
+                conflictRetries += 1;
+                applyConflictPayload(err.details.answers);
+                if (pending.current.size === 0) {
+                  setSaveError("");
+                  setSaveState("saved");
+                  return true;
+                }
+                continue;
+              }
+              setSaveError(err.message);
+              setSaveState("error");
+              void syncRef.current();
+              return false;
+            }
+          }
+          setSaveError(err instanceof Error ? err.message : "Jawaban belum tersimpan.");
+          setSaveState("error");
+          return false;
+        }
+      }
+    })();
+
+    inflightBatch.current = runner;
+    try {
+      return await runner;
+    } finally {
+      if (inflightBatch.current === runner) {
+        inflightBatch.current = null;
+      }
+    }
+  }, [applyConflictPayload, checkReceiptAndRedirect, setLock, setRecovery]);
+
+  useEffect(() => {
+    flushBatchRef.current = flushBatch;
+  }, [flushBatch]);
 
   function changeAnswer(id: string, value: string) {
-    if (lockedRef.current) return;
+    if (lockedRef.current || recoveryRequiredRef.current || submittingRef.current) return;
+    const question = questionsRef.current.find((item) => item.id === id);
+    if (!question) return;
+    const clean = sanitizeAnswerForQuestion(question, value);
+    if (clean === null) return;
+
     answerRevision.current += 1;
-    setAnswers((current) => ({ ...current, [id]: value }));
-    pending.current.set(id, value);
+    setAnswers((current) => ({ ...current, [id]: clean }));
+    const editId = createEditId();
+    recentEditIds.current = rememberEditId(recentEditIds.current, editId);
+    const existingPending = pending.current.get(id);
+    const baseEditId = existingPending ? existingPending.baseEditId : (serverRevisions.current.get(id) ?? null);
+    pending.current.set(id, {
+      selectedOption: clean,
+      baseEditId,
+      editId,
+    });
+    writeAttemptDraft(draftOwner.current, pending.current, recentEditIds.current);
     setSaveState("saving");
     setSaveError("");
-    const previous = timers.current.get(id);
-    if (previous) clearTimeout(previous);
-    timers.current.set(
-      id,
-      setTimeout(() => {
-        timers.current.delete(id);
-        void flushOne(id);
-      }, 500)
-    );
+    if (batchTimer.current) clearTimeout(batchTimer.current);
+    batchTimer.current = setTimeout(() => {
+      batchTimer.current = null;
+      void flushBatch();
+    }, 450);
   }
 
   function toggleFlag(id: string) {
@@ -382,16 +586,15 @@ export default function ExamSessionPage() {
   }
 
   useEffect(() => {
-    const timerMap = timers.current;
     const onUnload = (event: BeforeUnloadEvent) => {
-      if (pending.current.size) {
+      if (pending.current.size || inflightBatch.current) {
         event.preventDefault();
         event.returnValue = "";
       }
     };
     const onOnline = () => {
       void syncRef.current().then(() => {
-        if (!lockedRef.current) void flushAll();
+        if (!lockedRef.current && !recoveryRequiredRef.current) void flushBatch();
       });
     };
     window.addEventListener("beforeunload", onUnload);
@@ -399,9 +602,12 @@ export default function ExamSessionPage() {
     return () => {
       window.removeEventListener("beforeunload", onUnload);
       window.removeEventListener("online", onOnline);
-      timerMap.forEach((timer) => clearTimeout(timer));
+      if (batchTimer.current) {
+        clearTimeout(batchTimer.current);
+        batchTimer.current = null;
+      }
     };
-  }, [flushAll]);
+  }, [flushBatch]);
 
   // Socket menerima event; HTTP memperbarui kehadiran dan status sesi.
   useEffect(() => {
@@ -425,7 +631,7 @@ export default function ExamSessionPage() {
         setClockOffset(Date.parse(result.serverTime) - Date.now());
 
         if (result.recoveryRequired !== undefined) {
-          setRecoveryRequired(result.recoveryRequired);
+          setRecovery(result.recoveryRequired);
         }
         if (result.violationCycleCount !== undefined) {
           setViolationCycleCount(result.violationCycleCount);
@@ -441,7 +647,7 @@ export default function ExamSessionPage() {
         if (result.warning) setWarning(result.warning);
         if (!result.isExamActive || (wasLocked && !result.isLocked && !pendingIncident.current)) {
           await syncRef.current();
-          if (!result.isLocked) void flushAll();
+          if (!result.isLocked && !result.recoveryRequired) void flushBatch();
         }
       } catch (err) {
         if (err instanceof ApiError && ["ALREADY_SUBMITTED", "EXAM_TIME_EXPIRED"].includes(err.code)) void syncRef.current();
@@ -452,26 +658,31 @@ export default function ExamSessionPage() {
     channel.on("connect", () => {
       void heartbeat();
       void syncRef.current().then(() => {
-        if (!lockedRef.current) void flushAll();
+        if (!lockedRef.current && !recoveryRequiredRef.current) void flushBatch();
       });
     });
 
     channel.on("student_locked", () => setLock(true));
     channel.on("student_unlocked", () => {
       if (!pendingIncident.current) setLock(false);
-      setRecoveryRequired(false);
-      void syncRef.current();
-      void flushAll();
+      setRecovery(false);
+      void syncRef.current().then(() => {
+        if (!lockedRef.current && !recoveryRequiredRef.current) void flushBatch();
+      });
     });
     channel.on("student_recovered", (data: { studentId: string; recoveredCycleCount: number }) => {
       if (data.studentId === waiting.student.id) {
-        setRecoveryRequired(false);
+        setRecovery(false);
+        void flushBatch();
       }
     });
     channel.on("teacher_warning", (event: { id?: string; warningId?: string; message?: string }) => {
       if (event.message) setWarning({ id: event.id || event.warningId || "", message: event.message });
     });
     channel.on("exam_ended", () => {
+      void syncRef.current();
+    });
+    channel.on("exam_time_updated", () => {
       void syncRef.current();
     });
     channel.on("session_unavailable", () => {
@@ -484,7 +695,7 @@ export default function ExamSessionPage() {
       timer = setTimeout(async () => {
         await heartbeat();
         if (!stopped) scheduleHeartbeat();
-      }, 10000 + Math.random() * 3000);
+      }, 12000 + Math.random() * 4000);
     };
     scheduleHeartbeat();
 
@@ -502,7 +713,7 @@ export default function ExamSessionPage() {
       channel.disconnect();
       socket.current = null;
     };
-  }, [waiting?.student.id, setLock, flushAll]);
+  }, [waiting?.student.id, setLock, setRecovery, flushBatch]);
 
   const sendIncident = useCallback(async () => {
     const incident = pendingIncident.current;
@@ -587,11 +798,14 @@ export default function ExamSessionPage() {
       if (!result.success) {
         setRecoveryError(result.message || "Pemulihan belum berhasil.");
       } else {
-        setRecoveryRequired(false);
+        setRecovery(false);
         if (result.isLocked) {
           setLock(true);
         }
-        void syncRef.current();
+        await syncRef.current();
+        if (!lockedRef.current && !recoveryRequiredRef.current) {
+          void flushBatch();
+        }
       }
     } catch (err) {
       setRecoveryError(err instanceof Error ? err.message : "Pemulihan belum berhasil.");
@@ -601,27 +815,80 @@ export default function ExamSessionPage() {
   }
 
   async function submit() {
-    if (submitting || lockedRef.current) return;
+    if (submittingRef.current || lockedRef.current || recoveryRequiredRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
-      if (!(await flushAll())) {
+      if (batchTimer.current) {
+        clearTimeout(batchTimer.current);
+        batchTimer.current = null;
+      }
+      if (inflightBatch.current) {
+        await inflightBatch.current;
+      }
+      if (lockedRef.current || recoveryRequiredRef.current) {
         setConfirm(0);
-        setSaveState("error");
-        setSaveError("Jawaban belum tersimpan. Periksa koneksi dan coba lagi.");
         return;
       }
-      if (lockedRef.current) return;
-      await post("/api/exam-session/submit");
-      try {
-        if (flagOwner.current) localStorage.removeItem(flagOwner.current);
-      } catch {
-        /* Storage opsional */
+      while (pending.current.size > 50) {
+        if (!(await flushBatch({ allowDuringSubmit: true, maxPendingRemaining: 50 }))) {
+          setConfirm(0);
+          setSaveState("error");
+          setSaveError("Jawaban belum tersimpan. Periksa koneksi dan coba lagi.");
+          return;
+        }
       }
+      if (lockedRef.current || recoveryRequiredRef.current) {
+        setConfirm(0);
+        return;
+      }
+
+      const finalEdits = [...pending.current.entries()].map(([questionId, draft]) => ({
+        questionId,
+        selectedOption: draft.selectedOption.trim() ? draft.selectedOption : null,
+        baseEditId: draft.baseEditId,
+        editId: draft.editId,
+      }));
+
+      await post(
+        "/api/exam-session/submit",
+        finalEdits.length > 0 ? { edits: finalEdits } : undefined,
+      );
+      pending.current.clear();
+      clearAttemptStorage();
       router.replace(`/exam/done?studentId=${encodeURIComponent(waiting?.student.id || "")}`);
     } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === "STUDENT_LOCKED") {
+          setLock(true);
+          setConfirm(0);
+          return;
+        }
+        if (err.code === "RECOVERY_REQUIRED") {
+          setRecovery(true);
+          setConfirm(0);
+          return;
+        }
+        if (err.status === 409 && (err.code === "ANSWER_VERSION_CONFLICT" || err.details?.reload)) {
+          if (Array.isArray(err.details?.answers)) {
+            applyConflictPayload(err.details.answers);
+          } else {
+            await syncRef.current();
+          }
+          setNotice("Sebagian jawaban diselaraskan dengan versi terbaru dari server. Periksa sebelum mengumpulkan.");
+          setConfirm(0);
+          return;
+        }
+        if (["ALREADY_SUBMITTED", "EXAM_TIME_EXPIRED", "NETWORK_ERROR"].includes(err.code) || err.status >= 500) {
+          if (await checkReceiptAndRedirect(waiting?.student.id)) {
+            return;
+          }
+        }
+      }
       setNotice(err instanceof Error ? err.message : "Jawaban belum dapat dikumpulkan.");
       setConfirm(0);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -760,7 +1027,7 @@ export default function ExamSessionPage() {
             : "Jawaban tersimpan"}
         </span>
         {saveState === "error" && (
-          <MotionButton className="text-button" onClick={() => void flushAll()}>
+          <MotionButton className="text-button" onClick={() => void flushBatch()}>
             Coba simpan lagi
           </MotionButton>
         )}
@@ -812,7 +1079,7 @@ export default function ExamSessionPage() {
           onChangeAnswer={changeAnswer}
           flagged={flagged}
           onToggleFlag={toggleFlag}
-          disabled={locked || finished || showBlackout || showPreparation}
+          disabled={locked || finished || showBlackout || showPreparation || submitting}
           onOpenSubmit={() => setConfirm(1)}
         />
       )}

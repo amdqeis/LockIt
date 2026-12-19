@@ -19,14 +19,19 @@ type Snapshot = {
     title: string;
     className: string | null;
     accessCode: string;
+    durationMinutes?: number;
+    scheduledStartAt?: string | null;
     status: string;
     startTime: string | null;
     endTime: string | null;
     subjectName?: string | null;
   };
   overview: {
+    totalJoined?: number;
     waitingCount: number;
+    acceptedCount?: number;
     activeCount: number;
+    disconnectedCount?: number;
     submittedCount: number;
     lockedCount: number;
   };
@@ -48,15 +53,6 @@ const labels: Record<Action, string> = {
   warn: "Kirim peringatan",
 };
 
-interface FeedItem {
-  id: string;
-  studentName: string;
-  type: "violation" | "warning" | "locked" | "completed" | "system";
-  title: string;
-  description: string;
-  time: string;
-}
-
 function getGrade(score: number): string {
   if (score >= 95) return "A+";
   if (score >= 90) return "A";
@@ -66,6 +62,59 @@ function getGrade(score: number): string {
   if (score >= 70) return "B-";
   if (score >= 60) return "C";
   return "D";
+}
+
+const statusLabels: Record<string, string> = {
+  waiting: "Menunggu",
+  accepted: "Siap",
+  active: "Aktif",
+  submitted: "Selesai",
+  disconnected: "Terputus",
+  rejected: "Ditolak",
+  kicked: "Dikeluarkan",
+};
+
+const violationLabels: Record<string, string> = {
+  fullscreen_exit: "Keluar fullscreen",
+  fullscreen_denied: "Fullscreen ditolak",
+  window_blur: "Kehilangan fokus jendela",
+  tab_switch: "Pindah tab",
+  copy_attempt: "Percobaan salin",
+  paste_attempt: "Percobaan tempel",
+  right_click: "Klik kanan",
+  devtools: "Membuka DevTools",
+  ip_change: "Perubahan IP",
+  screenshot: "Percobaan screenshot",
+};
+
+function formatClockDot(iso?: string | null): string {
+  if (!iso) return "--.--";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "--.--";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getHours())}.${pad(date.getMinutes())}`;
+}
+
+function applyClockToBaseDate(baseIso: string | null | undefined, clockText: string, fallbackMs: number): Date | null {
+  const match = /^(\d{1,2})[.:](\d{2})$/.exec(clockText.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  const base = baseIso ? new Date(baseIso) : new Date(fallbackMs);
+  const date = Number.isNaN(base.getTime()) ? new Date(fallbackMs) : new Date(base.getTime());
+  date.setHours(hours, minutes, 0, 0);
+  return date;
+}
+
+function formatViolationTime(iso: string, nowMs: number): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return "Baru saja";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} mnt lalu`;
+  return new Date(ts).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 }
 
 type HierarchicalMonitoringSubject = {
@@ -86,6 +135,157 @@ type HierarchicalMonitoringClassroom = {
   activeExams: number;
   subjects: HierarchicalMonitoringSubject[];
 };
+
+function ClockField({
+  value,
+  onChange,
+  onCommit,
+  onCancel,
+  disabled,
+  ariaLabel,
+  focusRef,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onCommit: () => void;
+  onCancel: () => void;
+  disabled?: boolean;
+  ariaLabel: string;
+  focusRef?: React.RefObject<HTMLInputElement | null>;
+}) {
+  const minRef = useRef<HTMLInputElement>(null);
+  const internalHourRef = useRef<HTMLInputElement>(null);
+  const hourRef = focusRef ?? internalHourRef;
+  const parts = value.split(".");
+  const hourVal = parts[0] ?? "";
+  const minVal = parts[1] ?? "";
+
+  function handleHourChange(raw: string) {
+    const digits = raw.replace(/\D/g, "").slice(0, 2);
+    if (!digits) {
+      onChange(`.${minVal}`);
+      return;
+    }
+    if (digits.length === 1) {
+      if (Number(digits) > 2) {
+        onChange(`0${digits}.${minVal || "00"}`);
+        minRef.current?.focus();
+        minRef.current?.select();
+      } else {
+        onChange(`${digits}.${minVal}`);
+      }
+      return;
+    }
+    const clamped = Math.min(23, Number(digits));
+    onChange(`${String(clamped).padStart(2, "0")}.${minVal || "00"}`);
+    minRef.current?.focus();
+    minRef.current?.select();
+  }
+
+  function handleMinChange(raw: string) {
+    const digits = raw.replace(/\D/g, "").slice(0, 2);
+    if (!digits) {
+      onChange(`${hourVal}.`);
+      return;
+    }
+    if (digits.length === 1) {
+      if (Number(digits) > 5) {
+        onChange(`${hourVal || "00"}.0${digits}`);
+      } else {
+        onChange(`${hourVal || "00"}.${digits}`);
+      }
+      return;
+    }
+    const clamped = Math.min(59, Number(digits));
+    onChange(`${hourVal || "00"}.${String(clamped).padStart(2, "0")}`);
+  }
+
+  function stepHour(delta: number) {
+    const current = Number(hourVal);
+    const next = ((Number.isNaN(current) ? 0 : current) + delta + 24) % 24;
+    onChange(`${String(next).padStart(2, "0")}.${minVal.padStart(2, "0") || "00"}`);
+  }
+
+  function stepMin(delta: number) {
+    const current = Number(minVal);
+    const next = ((Number.isNaN(current) ? 0 : current) + delta + 60) % 60;
+    onChange(`${hourVal.padStart(2, "0") || "00"}.${String(next).padStart(2, "0")}`);
+  }
+
+  return (
+    <span className="proctor-clock-field" aria-label={ariaLabel}>
+      <input
+        ref={hourRef}
+        type="text"
+        inputMode="numeric"
+        maxLength={2}
+        className="proctor-clock-slot"
+        aria-label={`${ariaLabel} jam`}
+        placeholder="00"
+        value={hourVal}
+        disabled={disabled}
+        onBlur={() => {
+          if (hourVal.length === 1) onChange(`${hourVal.padStart(2, "0")}.${minVal.padStart(2, "0")}`);
+        }}
+        onChange={(e) => handleHourChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            onCommit();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            stepHour(1);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            stepHour(-1);
+          } else if (e.key === "." || e.key === ":" || e.key === "ArrowRight") {
+            e.preventDefault();
+            minRef.current?.focus();
+            minRef.current?.select();
+          }
+        }}
+      />
+      <span className="proctor-clock-dot">.</span>
+      <input
+        ref={minRef}
+        type="text"
+        inputMode="numeric"
+        maxLength={2}
+        className="proctor-clock-slot"
+        aria-label={`${ariaLabel} menit`}
+        placeholder="00"
+        value={minVal}
+        disabled={disabled}
+        onBlur={() => {
+          if (minVal.length === 1) onChange(`${hourVal.padStart(2, "0")}.${minVal.padStart(2, "0")}`);
+        }}
+        onChange={(e) => handleMinChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            onCommit();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            stepMin(1);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            stepMin(-1);
+          } else if ((e.key === "Backspace" && !minVal) || e.key === "ArrowLeft") {
+            e.preventDefault();
+            hourRef.current?.focus();
+            hourRef.current?.select();
+          }
+        }}
+      />
+    </span>
+  );
+}
 
 export function Monitoring() {
   const reduceMotion = useReducedMotion();
@@ -138,16 +338,18 @@ export function Monitoring() {
   const [history, setHistory] = useState<History | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [studentFilter, setStudentFilter] = useState<"all" | "in-progress" | "completed" | "flagged">("all");
-  const [feedFilter, setFeedFilter] = useState<"all" | "lobby" | "violations" | "status" | "system">("all");
-  const [showLobbyPopup, setShowLobbyPopup] = useState(true);
-  const [liveFeed, setLiveFeed] = useState<FeedItem[]>([]);
+  const [studentFilter, setStudentFilter] = useState<"all" | "in-progress" | "completed" | "locked" | "lobby">("all");
   const [copiedCode, setCopiedCode] = useState(false);
   const [takeoverBusy, setTakeoverBusy] = useState(false);
 
   const [action, setAction] = useState<Action | null>(null);
   const [reason, setReason] = useState("");
   const [globalAction, setGlobalAction] = useState<"active" | "ended" | null>(null);
+  const [draftStartClock, setDraftStartClock] = useState<string | null>(null);
+  const [draftEndClock, setDraftEndClock] = useState<string | null>(null);
+  const [timeSaving, setTimeSaving] = useState(false);
+  const startClockInputRef = useRef<HTMLInputElement | null>(null);
+  const endClockInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [presence, setPresence] = useState<Record<string, number>>({});
   const [now, setNow] = useState(0);
@@ -156,6 +358,12 @@ export function Monitoring() {
   const [studentPages, setStudentPages] = useState(0);
   const [studentTotal, setStudentTotal] = useState(0);
   const studentRequest = useRef(0);
+  const refreshInFlight = useRef(false);
+  const refreshPending = useRef(false);
+  const pollTimerRef = useRef<number>(0);
+  const mountedExamId = useRef("");
+  const latestQueryRef = useRef({ id, studentPage, studentFilter, query });
+  const loadRef = useRef<() => Promise<void>>(async () => {});
 
   async function approveBrowserTransfer() {
     if (!student?.takeoverRequestedAt || !id) return;
@@ -268,97 +476,81 @@ export function Monitoring() {
     [examsInCurrentClass]
   );
 
+  useEffect(() => {
+    latestQueryRef.current = { id, studentPage, studentFilter, query };
+  }, [id, studentPage, studentFilter, query]);
+
   const load = useCallback(async () => {
-    if (!id) return;
-    const request = ++studentRequest.current;
-    try {
-      const params = new URLSearchParams({ page: String(studentPage), pageSize: "40" });
-      if (query.trim()) params.set("search", query.trim());
-      const [s, data] = await Promise.all([
-        staffApi<Snapshot>(`/api/exams/${id}/dashboard`),
-        staffApi<{ students: Student[]; totalPages: number; totalStudents: number }>(
-          `/api/exams/${id}/students?${params}`
-        ),
-      ]);
-      if (request !== studentRequest.current) return;
-      setSnapshot(s);
-      setClockOffset(Date.parse(s.serverTime) - Date.now());
-      setStudents(data.students);
-      setStudent(current => current ? data.students.find(item => item.id === current.id) || current : null);
-      setStudentPages(data.totalPages);
-      setStudentTotal(data.totalStudents);
-      setError("");
-
-      // Populate initial live feed if empty
-      setLiveFeed((prev) => {
-        if (prev.length > 0) return prev;
-        const initialItems: FeedItem[] = [];
-        data.students.forEach((st, idx) => {
-          if (st.isLocked) {
-            initialItems.push({
-              id: `locked-${st.id}-${idx}`,
-              studentName: st.name,
-              type: "locked",
-              title: `${st.name} — Locked`,
-              description: "Due to repeated violations",
-              time: "Just now",
-            });
-          } else if (st.violationCount > 0) {
-            initialItems.push({
-              id: `viol-${st.id}-${idx}`,
-              studentName: st.name,
-              type: "violation",
-              title: `${st.name} — Tab switch detected`,
-              description: `${st.violationCount}th violation`,
-              time: "2 min ago",
-            });
-          } else if (st.status === "submitted") {
-            initialItems.push({
-              id: `done-${st.id}-${idx}`,
-              studentName: st.name,
-              type: "completed",
-              title: `${st.name} — Completed`,
-              description: `Answered ${st.answeredCount}/${st.totalQuestions || 30}`,
-              time: "5 min ago",
-            });
-          }
-        });
-        if (initialItems.length === 0) {
-          initialItems.push({
-            id: "system-ready",
-            studentName: "System",
-            type: "system",
-            title: "Proctoring Session Active",
-            description: "Monitoring student devices in real-time",
-            time: "Live",
-          });
-        }
-        return initialItems;
-      });
-    } catch (e) {
-      if (request === studentRequest.current) setError(message(e));
+    const activeExamId = latestQueryRef.current.id;
+    if (!activeExamId) return;
+    if (refreshInFlight.current) {
+      refreshPending.current = true;
+      return;
     }
-  }, [id, studentPage, query]);
+    refreshInFlight.current = true;
+    window.clearTimeout(pollTimerRef.current);
+    try {
+      do {
+        refreshPending.current = false;
+        const currentParams = latestQueryRef.current;
+        if (!currentParams.id) break;
+        const request = ++studentRequest.current;
+        try {
+          const params = new URLSearchParams({
+            page: String(currentParams.studentPage),
+            pageSize: "40",
+            filter: currentParams.studentFilter,
+          });
+          if (currentParams.query.trim()) params.set("search", currentParams.query.trim());
+          const [s, data] = await Promise.all([
+            staffApi<Snapshot>(`/api/exams/${currentParams.id}/dashboard`),
+            staffApi<{ students: Student[]; totalPages: number; totalStudents: number }>(
+              `/api/exams/${currentParams.id}/students?${params}`
+            ),
+          ]);
+          if (request !== studentRequest.current || latestQueryRef.current.id !== currentParams.id) return;
+          setSnapshot(s);
+          setClockOffset(Date.parse(s.serverTime) - Date.now());
+          setStudents(data.students);
+          setStudent(current => current ? data.students.find(item => item.id === current.id) || current : null);
+          setStudentPages(data.totalPages);
+          setStudentTotal(data.totalStudents);
+          setError("");
+        } catch (e) {
+          if (request === studentRequest.current) setError(message(e));
+        }
+      } while (refreshPending.current);
+    } finally {
+      refreshInFlight.current = false;
+      window.clearTimeout(pollTimerRef.current);
+      if (latestQueryRef.current.id && typeof document !== "undefined" && !document.hidden) {
+        pollTimerRef.current = window.setTimeout(() => {
+          void loadRef.current();
+        }, 12000);
+      }
+    }
+  }, []);
 
-  const loadRef = useRef(load);
   useEffect(() => {
     loadRef.current = load;
   }, [load]);
 
   useEffect(() => {
-    if (!id) return;
-    const timer = window.setTimeout(() => void load(), 180);
+    if (!id) {
+      mountedExamId.current = "";
+      return;
+    }
+    const isInitialForExam = mountedExamId.current !== id;
+    mountedExamId.current = id;
+    const delay = isInitialForExam ? 0 : 140;
+    const timer = window.setTimeout(() => void load(), delay);
     return () => window.clearTimeout(timer);
-  }, [id, load]);
+  }, [id, studentPage, studentFilter, query, load]);
 
   // Real-time Socket.IO Connection
   useEffect(() => {
     if (!id) return;
-    const initial = window.setTimeout(() => {
-      setNow(Date.now());
-      void loadRef.current();
-    }, 0);
-    const poll = window.setInterval(() => void loadRef.current(), 12000);
+    const initialTick = window.setTimeout(() => setNow(Date.now()), 0);
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
 
     let scheduled = 0;
@@ -367,14 +559,27 @@ export function Monitoring() {
         scheduled = window.setTimeout(() => {
           scheduled = 0;
           void loadRef.current();
-        }, 250);
+        }, 2500);
       }
     };
 
+    const onVisibility = () => {
+      if (document.hidden) {
+        window.clearTimeout(pollTimerRef.current);
+      } else {
+        void loadRef.current();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    let hasConnectedOnce = false;
     const socket = io(`${socketOrigin()}/teacher-dashboard`, { withCredentials: true });
     socket.on("connect", () => {
       socket.emit("join_exam_dashboard", { examId: id });
-      void loadRef.current();
+      if (hasConnectedOnce) {
+        refresh();
+      }
+      hasConnectedOnce = true;
     });
 
     socket.on(
@@ -386,38 +591,16 @@ export function Monitoring() {
       }
     );
 
-    socket.on("student_violation", (data: { studentId?: string; studentName?: string; eventType?: string }) => {
+    socket.on("student_violation", () => {
       refresh();
-      const timeStr = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-      setLiveFeed((prev) => [
-        {
-          id: `feed-viol-${Date.now()}-${Math.random()}`,
-          studentName: data.studentName || "Student",
-          type: "violation",
-          title: `${data.studentName || "Student"} — ${(data.eventType || "Violation").replaceAll("_", " ")}`,
-          description: "Proctoring violation recorded",
-          time: timeStr,
-        },
-        ...prev.slice(0, 40),
-      ]);
     });
 
-    socket.on("student_status_changed", (data: { studentName?: string; status?: string }) => {
+    socket.on("student_violation_batch", () => {
       refresh();
-      const timeStr = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-      if (data.status === "submitted") {
-        setLiveFeed((prev) => [
-          {
-            id: `feed-status-${Date.now()}`,
-            studentName: data.studentName || "Student",
-            type: "completed",
-            title: `${data.studentName || "Student"} — Completed`,
-            description: "Quiz submitted successfully",
-            time: timeStr,
-          },
-          ...prev.slice(0, 40),
-        ]);
-      }
+    });
+
+    socket.on("student_status_changed", () => {
+      refresh();
     });
 
     const events = [
@@ -428,6 +611,7 @@ export function Monitoring() {
       "student_recovered",
       "exam_started",
       "exam_ended",
+      "exam_time_updated",
     ];
     events.forEach((event) => socket.on(event, refresh));
     socket.on("student_answer_progress", (update: { studentId: string; answeredCount: number }) => {
@@ -436,10 +620,11 @@ export function Monitoring() {
     });
 
     return () => {
-      window.clearTimeout(initial);
+      window.clearTimeout(initialTick);
       window.clearTimeout(scheduled);
-      window.clearInterval(poll);
+      window.clearTimeout(pollTimerRef.current);
       window.clearInterval(tick);
+      document.removeEventListener("visibilitychange", onVisibility);
       socket.disconnect();
       setPresence({});
     };
@@ -470,6 +655,14 @@ export function Monitoring() {
           ? { reason }
           : {}
       );
+      if (action === "unlock") {
+        setStudents((prev) => prev.map((item) => (item.id === student.id ? { ...item, isLocked: false, violationCycleCount: 0 } : item)));
+      } else if (action === "accept") {
+        setStudents((prev) => prev.map((item) => (item.id === student.id ? { ...item, status: snapshot?.exam.status === "active" ? "active" : "accepted" } : item)));
+      } else if (action === "reject" || action === "kick") {
+        const nextStatus = action === "reject" ? "rejected" : "kicked";
+        setStudents((prev) => prev.map((item) => (item.id === student.id ? { ...item, status: nextStatus, isLocked: false } : item)));
+      }
       setAction(null);
       setReason("");
       setStudent(null);
@@ -490,6 +683,14 @@ export function Monitoring() {
         "POST",
         act === "reject" || act === "kick" ? { reason: customReason } : {}
       );
+      if (act === "unlock") {
+        setStudents((prev) => prev.map((item) => (item.id === s.id ? { ...item, isLocked: false, violationCycleCount: 0 } : item)));
+      } else if (act === "accept") {
+        setStudents((prev) => prev.map((item) => (item.id === s.id ? { ...item, status: snapshot?.exam.status === "active" ? "active" : "accepted" } : item)));
+      } else if (act === "reject" || act === "kick") {
+        const nextStatus = act === "reject" ? "rejected" : "kicked";
+        setStudents((prev) => prev.map((item) => (item.id === s.id ? { ...item, status: nextStatus, isLocked: false } : item)));
+      }
       await load();
     } catch (e) {
       setError(message(e));
@@ -513,6 +714,67 @@ export function Monitoring() {
     }
   }
 
+  const displayStartIso = snapshot?.exam.startTime || snapshot?.exam.scheduledStartAt || null;
+  const displayEndIso = (() => {
+    if (snapshot?.exam.endTime) return snapshot.exam.endTime;
+    if (snapshot?.exam.scheduledStartAt && snapshot?.exam.durationMinutes) {
+      const startMs = Date.parse(snapshot.exam.scheduledStartAt);
+      if (!Number.isNaN(startMs)) {
+        return new Date(startMs + snapshot.exam.durationMinutes * 60_000).toISOString();
+      }
+    }
+    return null;
+  })();
+
+  const startClockText = draftStartClock ?? formatClockDot(displayStartIso);
+  const endClockText = draftEndClock ?? formatClockDot(displayEndIso);
+  const isTimeDirty = draftStartClock !== null || draftEndClock !== null;
+
+  async function saveInlineTime(nextStartVal?: string, nextEndVal?: string) {
+    if (!id || !snapshot) return;
+    const rawStart = nextStartVal ?? startClockText;
+    const rawEnd = nextEndVal ?? endClockText;
+    setTimeSaving(true);
+    setError("");
+    try {
+      const currentMs = now + clockOffset;
+      if (snapshot.exam.status === "active") {
+        const nextEnd = applyClockToBaseDate(snapshot.exam.endTime || snapshot.exam.startTime, rawEnd, currentMs);
+        if (!nextEnd) {
+          setError("Format jam selesai gunakan HH.MM (mis. 11.45).");
+          setTimeSaving(false);
+          return;
+        }
+        await staffSend(`/api/exams/${id}`, "PUT", { endTime: nextEnd.toISOString() });
+      } else {
+        const nextStart = applyClockToBaseDate(snapshot.exam.scheduledStartAt, rawStart, currentMs);
+        const nextEnd = applyClockToBaseDate(snapshot.exam.scheduledStartAt, rawEnd, currentMs);
+        if (!nextStart || !nextEnd) {
+          setError("Format jam gunakan HH.MM (mis. 10.45).");
+          setTimeSaving(false);
+          return;
+        }
+        const diffMin = Math.round((nextEnd.getTime() - nextStart.getTime()) / 60_000);
+        if (diffMin < 5 || diffMin > 360) {
+          setError("Durasi ujian harus 5–360 menit.");
+          setTimeSaving(false);
+          return;
+        }
+        await staffSend(`/api/exams/${id}`, "PUT", {
+          scheduledStartAt: nextStart.toISOString(),
+          durationMinutes: diffMin,
+        });
+      }
+      setDraftStartClock(null);
+      setDraftEndClock(null);
+      await load();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setTimeSaving(false);
+    }
+  }
+
   const remaining = snapshot?.exam.endTime
     ? Math.max(0, Math.ceil((Date.parse(snapshot.exam.endTime) - (now + clockOffset)) / 1000))
     : 0;
@@ -523,41 +785,25 @@ export function Monitoring() {
   // Filter students based on active pill
   const filteredStudents = useMemo(() => {
     return students.filter((s) => {
-      if (studentFilter === "in-progress") return s.status === "active" || s.status === "accepted";
+      if (studentFilter === "in-progress") {
+        return s.status === "active" || s.status === "accepted" || s.status === "disconnected";
+      }
       if (studentFilter === "completed") return s.status === "submitted";
-      if (studentFilter === "flagged") return s.isLocked || (s.violationCount || 0) > 0;
+      if (studentFilter === "locked") {
+        return s.isLocked && (s.status === "active" || s.status === "disconnected");
+      }
+      if (studentFilter === "lobby") return s.status === "waiting";
       return true;
     });
   }, [students, studentFilter]);
 
-  // Filter live feed
-  const filteredFeed = useMemo(() => {
-    return liveFeed.filter((item) => {
-      if (feedFilter === "violations") return item.type === "violation" || item.type === "warning" || item.type === "locked";
-      if (feedFilter === "status") return item.type === "completed";
-      if (feedFilter === "system") return item.type === "system";
-      return true;
-    });
-  }, [liveFeed, feedFilter]);
-
-  const waitingStudents = useMemo(() => students.filter((s) => s.status === "waiting"), [students]);
-  const inProgressCount = useMemo(
-    () => students.filter((s) => s.status === "active" || s.status === "accepted").length,
-    [students]
-  );
-  const completedCount = snapshot?.overview.submittedCount || students.filter((s) => s.status === "submitted").length;
-  const flaggedCount = useMemo(
-    () => students.filter((s) => s.isLocked || (s.violationCount || 0) > 0).length,
-    [students]
-  );
-
-  // Average of submitted students in the current filtered page.
-  const avgScore = useMemo(() => {
-    const scored = students.filter((s) => s.status === "submitted" && s.score != null);
-    if (!scored.length) return "—";
-    const average = scored.reduce((sum, s) => sum + s.score!, 0) / scored.length;
-    return `${Math.round(average * 10) / 10}%`;
-  }, [students]);
+  const allStudentsCount = snapshot?.overview.totalJoined ?? studentTotal;
+  const inProgressCount = snapshot
+    ? (snapshot.overview.activeCount ?? 0) + (snapshot.overview.acceptedCount ?? 0) + (snapshot.overview.disconnectedCount ?? 0)
+    : students.filter((s) => s.status === "active" || s.status === "accepted" || s.status === "disconnected").length;
+  const completedCount = snapshot?.overview.submittedCount ?? students.filter((s) => s.status === "submitted").length;
+  const lockedCount = snapshot?.overview.lockedCount ?? students.filter((s) => s.isLocked && (s.status === "active" || s.status === "disconnected")).length;
+  const waitingCount = snapshot?.overview.waitingCount ?? students.filter((s) => s.status === "waiting").length;
 
   // ─── LIST VIEW JIKA BELUM MEMILIH UJIAN (3 TAHAP DRILLDOWN) ────────────────
   if (!id) {
@@ -904,13 +1150,13 @@ export function Monitoring() {
       <div className="proctor-top-bar">
         <div className="proctor-title-wrap">
           <div className="proctor-title-row">
-            <h1>Exam Proctoring</h1>
+            <h1>Pengawasan</h1>
             <span className="proctor-live-badge">
-              <span className="proctor-live-dot" /> Live
+              <span className="proctor-live-dot" /> Aktif
             </span>
           </div>
           <p className="proctor-subtitle">
-            Monitor student activity and academic integrity in real time.
+            Pantau sesi ujian secara langsung.
           </p>
         </div>
 
@@ -926,30 +1172,35 @@ export function Monitoring() {
           <button
             type="button"
             className="proctor-icon-circle-btn"
-            title="Notifikasi pengawasan"
+            title="Lihat peserta di lobi"
             aria-label="Notifikasi"
-            onClick={() => setShowLobbyPopup((v) => !v)}
+            onClick={() => {
+              setStudentFilter("lobby");
+              setStudentPage(1);
+            }}
           >
             <Icon name="bell" size={16} />
-            {waitingStudents.length > 0 && <span className="proctor-notif-dot" />}
+            {waitingCount > 0 && <span className="proctor-notif-dot" />}
           </button>
 
           {snapshot?.exam.status === "active" ? (
             <button
               type="button"
               className="proctor-btn-end"
+              title="Akhiri ujian"
               onClick={() => setGlobalAction("ended")}
             >
-              <Icon name="stop" size={14} /> End Proctoring
+              <Icon name="stop" size={14} /> Akhiri
             </button>
           ) : (
             <button
               type="button"
               className="proctor-btn-end"
               style={{ background: "#169453" }}
+              title="Mulai ujian"
               onClick={() => setGlobalAction("active")}
             >
-              <Icon name="play" size={14} /> Start Proctoring
+              <Icon name="play" size={14} /> Mulai
             </button>
           )}
         </div>
@@ -970,8 +1221,8 @@ export function Monitoring() {
               <div className="proctor-exam-meta">
                 <h2>{snapshot.exam.title}</h2>
                 <p>
-                  {snapshot.exam.className || "CS201: Data Structures"} |{" "}
-                  {snapshot.exam.subjectName || "Computer Science"}
+                  {snapshot.exam.className || "Semua Kelas"} |{" "}
+                  {snapshot.exam.subjectName || "Mata Pelajaran"}
                 </p>
               </div>
             </div>
@@ -990,31 +1241,21 @@ export function Monitoring() {
                 <Icon name="key" size={18} />
               </div>
               <div className="proctor-code-meta">
-                <span>{copiedCode ? "Tersalin!" : "Quiz Code"}</span>
+                <span>{copiedCode ? "Tersalin" : "Kode"}</span>
                 <strong>{snapshot.exam.accessCode}</strong>
               </div>
             </div>
           </section>
 
-          {/* 5 Stat Metrics Cards (Including Time Remaining as Card 5) */}
+          {/* 4 Stat Metrics Cards (Peserta, Selesai, Jam Ujian inline-editable, Sisa Waktu) */}
           <div className="proctor-metrics-grid">
             <div className="proctor-metric-card">
               <div className="proctor-metric-icon students">
                 <Icon name="users" size={19} />
               </div>
               <div className="proctor-metric-info">
-                <span>Total Students</span>
-                <strong>{studentTotal || students.length}</strong>
-              </div>
-            </div>
-
-            <div className="proctor-metric-card">
-              <div className="proctor-metric-icon active">
-                <Icon name="play" size={17} />
-              </div>
-              <div className="proctor-metric-info">
-                <span>Taking Quiz</span>
-                <strong>{snapshot.overview.activeCount || inProgressCount}</strong>
+                <span>Peserta</span>
+                <strong>{allStudentsCount}</strong>
               </div>
             </div>
 
@@ -1023,18 +1264,102 @@ export function Monitoring() {
                 <Icon name="check" size={19} />
               </div>
               <div className="proctor-metric-info">
-                <span>Completed</span>
+                <span>Selesai</span>
                 <strong>{completedCount}</strong>
               </div>
             </div>
 
             <div className="proctor-metric-card">
-              <div className="proctor-metric-icon score">
-                <Icon name="chart" size={19} />
+              <div className="proctor-metric-icon active">
+                <Icon name="clock" size={18} />
               </div>
-              <div className="proctor-metric-info">
-                <span title="Nilai peserta yang sudah mengumpulkan pada halaman dan pencarian ini; termasuk nilai sementara.">Average Score (page)</span>
-                <strong>{avgScore}</strong>
+              <div className="proctor-metric-info" style={{ flex: 1, minWidth: 0 }}>
+                <span>Jam Ujian · 24j</span>
+                {snapshot.exam.status !== "ended" && snapshot.exam.status !== "archived" ? (
+                  <div className={`proctor-time-inline-row ${isTimeDirty ? "is-editing" : ""}`}>
+                    {snapshot.exam.status === "active" ? (
+                      <span className="proctor-time-static" title="Jam mulai">{formatClockDot(displayStartIso)}</span>
+                    ) : (
+                      <ClockField
+                        value={startClockText}
+                        ariaLabel="Jam mulai"
+                        disabled={timeSaving}
+                        focusRef={startClockInputRef}
+                        onChange={(val) => setDraftStartClock(val)}
+                        onCommit={() => void saveInlineTime()}
+                        onCancel={() => {
+                          setDraftStartClock(null);
+                          setDraftEndClock(null);
+                          setError("");
+                        }}
+                      />
+                    )}
+                    <span className="proctor-time-sep">-</span>
+                    <ClockField
+                      value={endClockText}
+                      ariaLabel="Jam selesai"
+                      disabled={timeSaving}
+                      focusRef={endClockInputRef}
+                      onChange={(val) => setDraftEndClock(val)}
+                      onCommit={() => void saveInlineTime()}
+                      onCancel={() => {
+                        setDraftStartClock(null);
+                        setDraftEndClock(null);
+                        setError("");
+                      }}
+                    />
+                    {isTimeDirty ? (
+                      <>
+                        <button
+                          type="button"
+                          className="proctor-time-inline-save"
+                          disabled={timeSaving}
+                          title="Simpan jam"
+                          aria-label="Simpan jam"
+                          onClick={() => void saveInlineTime()}
+                        >
+                          <Icon name="check" size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="proctor-time-inline-cancel"
+                          disabled={timeSaving}
+                          title="Batal"
+                          aria-label="Batal"
+                          onClick={() => {
+                            setDraftStartClock(null);
+                            setDraftEndClock(null);
+                            setError("");
+                          }}
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="proctor-time-edit-icon"
+                        disabled={timeSaving}
+                        title="Ubah jam ujian"
+                        aria-label="Ubah jam ujian"
+                        onClick={() => {
+                          const target = snapshot.exam.status === "active" ? endClockInputRef.current : startClockInputRef.current ?? endClockInputRef.current;
+                          if (target) {
+                            target.focus();
+                            const len = target.value.length;
+                            target.setSelectionRange(len, len);
+                          }
+                        }}
+                      >
+                        <Icon name="pencil" size={13} />
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <strong style={{ fontSize: 16 }}>
+                    {formatClockDot(displayStartIso)} - {formatClockDot(displayEndIso)}
+                  </strong>
+                )}
               </div>
             </div>
 
@@ -1043,55 +1368,84 @@ export function Monitoring() {
                 <Icon name="clock" size={19} />
               </div>
               <div className="proctor-metric-info">
-                <span>Time Remaining</span>
+                <span>Sisa Waktu</span>
                 <strong>{snapshot.exam.endTime ? time : "--:--:--"}</strong>
               </div>
             </div>
           </div>
 
-          {/* Main Two-Column Split (Students Grid on Left, Live Feed on Right) */}
+          {/* Main Student Monitoring Section */}
           <div className="proctor-main-split">
-            {/* Left Column: Student Filter & Grid */}
             <div>
               <div className="proctor-filter-bar">
                 <div className="proctor-filter-pills" role="tablist" aria-label="Filter peserta">
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={studentFilter === "all"}
                     className={`proctor-filter-btn ${studentFilter === "all" ? "active" : ""}`}
-                    onClick={() => setStudentFilter("all")}
+                    onClick={() => {
+                      setStudentFilter("all");
+                      setStudentPage(1);
+                    }}
                   >
-                    All Students ({studentTotal || students.length})
+                    Semua ({allStudentsCount})
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={studentFilter === "in-progress"}
                     className={`proctor-filter-btn ${studentFilter === "in-progress" ? "active" : ""}`}
-                    onClick={() => setStudentFilter("in-progress")}
+                    onClick={() => {
+                      setStudentFilter("in-progress");
+                      setStudentPage(1);
+                    }}
                   >
-                    In Progress ({inProgressCount})
+                    Mengerjakan ({inProgressCount})
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={studentFilter === "completed"}
                     className={`proctor-filter-btn ${studentFilter === "completed" ? "active" : ""}`}
-                    onClick={() => setStudentFilter("completed")}
+                    onClick={() => {
+                      setStudentFilter("completed");
+                      setStudentPage(1);
+                    }}
                   >
-                    Completed ({completedCount})
+                    Selesai ({completedCount})
                   </button>
-                  {flaggedCount > 0 && (
-                    <button
-                      type="button"
-                      className={`proctor-filter-btn ${studentFilter === "flagged" ? "active" : ""}`}
-                      onClick={() => setStudentFilter("flagged")}
-                    >
-                      Flagged ({flaggedCount})
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={studentFilter === "locked"}
+                    className={`proctor-filter-btn ${studentFilter === "locked" ? "active" : ""}`}
+                    onClick={() => {
+                      setStudentFilter("locked");
+                      setStudentPage(1);
+                    }}
+                  >
+                    <Icon name="lock" size={11} /> Terkunci ({lockedCount})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={studentFilter === "lobby"}
+                    className={`proctor-filter-btn lobby ${studentFilter === "lobby" ? "active" : ""}`}
+                    onClick={() => {
+                      setStudentFilter("lobby");
+                      setStudentPage(1);
+                    }}
+                  >
+                    <Icon name="users" size={11} /> Lobi ({waitingCount})
+                  </button>
                 </div>
 
                 <div className="proctor-search-wrap">
                   <div className="proctor-search-box">
                     <Icon name="search" size={14} />
                     <input
-                      placeholder="Search student name..."
+                      placeholder="Cari siswa..."
                       aria-label="Cari peserta"
                       value={query}
                       onChange={(e) => {
@@ -1124,7 +1478,7 @@ export function Monitoring() {
                     now > 0 &&
                     s.status !== "disconnected" &&
                     (presence[s.id] || (s.lastSeen && Date.parse(s.lastSeen))) &&
-                    now + clockOffset - (presence[s.id] || Date.parse(s.lastSeen!)) <= 35000;
+                    now + clockOffset - (presence[s.id] || Date.parse(s.lastSeen!)) <= 50000;
 
                   const isCompleted = s.status === "submitted";
                   const isLocked = s.isLocked;
@@ -1152,27 +1506,27 @@ export function Monitoring() {
 
                         {isLocked ? (
                           <span className="proctor-status-pill locked">
-                            <Icon name="lock" size={9} /> Locked
+                            <Icon name="lock" size={9} /> Terkunci
                           </span>
                         ) : isCompleted ? (
                           <span className="proctor-status-pill completed">
-                            <Icon name="check" size={9} /> Completed
+                            <Icon name="check" size={9} /> Selesai
                           </span>
                         ) : isWarning ? (
                           <span className="proctor-status-pill warning">
-                            <Icon name="alert" size={9} /> Warning
+                            <Icon name="alert" size={9} /> Peringatan
                           </span>
                         ) : s.status === "active" ? (
                           <span className="proctor-status-pill in-progress">
-                            ● In Progress
+                            ● Aktif
                           </span>
                         ) : s.status === "waiting" ? (
                           <span className="proctor-status-pill waiting">
-                            ● Waiting
+                            ● Menunggu
                           </span>
                         ) : (
                           <span className="proctor-status-pill">
-                            {s.status}
+                            {statusLabels[s.status] || s.status}
                           </span>
                         )}
                         {s.recoveryRequired && (
@@ -1180,7 +1534,7 @@ export function Monitoring() {
                             className="proctor-status-pill locked"
                             style={{ background: "#fef3c7", color: "#92400e", borderColor: "#fde68a", marginLeft: 4 }}
                           >
-                            Perlu Pemulihan
+                            Pemulihan
                           </span>
                         )}
                       </div>
@@ -1202,13 +1556,13 @@ export function Monitoring() {
                           <span className="proctor-grade-badge">{s.score == null || (s.pendingManualCount ?? 0) > 0 ? "—" : getGrade(s.score)}</span>
                           <div className="proctor-completed-meta">
                             <div className="proctor-completed-score">
-                              {(s.pendingManualCount ?? 0) > 0 ? "Provisional score" : "Score"}: {s.score == null ? "—" : `${s.score}%`}
-                              {s.earnedPoints != null && s.totalPoints != null && ` (${s.earnedPoints} / ${s.totalPoints} points)`}
+                              {(s.pendingManualCount ?? 0) > 0 ? "Sementara" : "Nilai"}: {s.score == null ? "—" : `${s.score}%`}
+                              {s.earnedPoints != null && s.totalPoints != null && ` (${s.earnedPoints}/${s.totalPoints})`}
                             </div>
                             <div className="proctor-completed-sub">
                               {(s.pendingManualCount ?? 0) > 0
-                                ? `Submitted • ${s.pendingManualCount} question(s) awaiting manual grading.`
-                                : "Submitted • Answers & score can be reviewed."}
+                                ? `${s.pendingManualCount} soal perlu koreksi`
+                                : "Terkumpul"}
                             </div>
                           </div>
                         </div>
@@ -1216,33 +1570,37 @@ export function Monitoring() {
                         <div className="proctor-card-activity">
                           {s.violationCount > 0 ? (
                             <>
-                              <span className="proctor-act-label violation">Recent Violations</span>
-                              <div className="proctor-act-row">
-                                <span className="proctor-act-item">
-                                  <span className="proctor-act-dot red" />
-                                  Switched tab ({s.violationCount}×)
-                                </span>
-                                <span className="proctor-act-time">2 min ago</span>
-                              </div>
-                              {s.violationCount > 1 && (
+                              <span className="proctor-act-label violation">Pelanggaran</span>
+                              {s.recentViolations && s.recentViolations.length > 0 ? (
+                                s.recentViolations.map((ev, idx) => (
+                                  <div key={`${ev.eventType}-${ev.timestamp}-${idx}`} className="proctor-act-row">
+                                    <span className="proctor-act-item">
+                                      <span className="proctor-act-dot red" />
+                                      {violationLabels[ev.eventType] || ev.eventType.replaceAll("_", " ")}
+                                    </span>
+                                    <span className="proctor-act-time">
+                                      {now > 0 ? formatViolationTime(ev.timestamp, now + clockOffset) : ""}
+                                    </span>
+                                  </div>
+                                ))
+                              ) : (
                                 <div className="proctor-act-row">
                                   <span className="proctor-act-item">
                                     <span className="proctor-act-dot red" />
-                                    {isLocked ? "Multiple faces detected" : "No face detected"}
+                                    {s.violationCount} pelanggaran
                                   </span>
-                                  <span className="proctor-act-time">5 min ago</span>
                                 </div>
                               )}
                             </>
                           ) : (
                             <>
-                              <span className="proctor-act-label">Recent Activity</span>
+                              <span className="proctor-act-label">Aktivitas</span>
                               <div className="proctor-act-row">
                                 <span className="proctor-act-item">
                                   <span className="proctor-act-dot green" />
-                                  {isOnline ? "No violations" : "Idle"}
+                                  {isOnline ? "Aktif" : "Diam"}
                                 </span>
-                                <span className="proctor-act-time">Just now</span>
+                                <span className="proctor-act-time">{s.status === "waiting" ? "Menunggu" : ""}</span>
                               </div>
                             </>
                           )}
@@ -1250,44 +1608,87 @@ export function Monitoring() {
                       )}
 
                       <div className="proctor-card-footer">
-                        {isCompleted ? (
-                          <button
-                            type="button"
-                            className="proctor-btn-view-results"
-                            title="Lihat hasil ujian peserta"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void detail(s);
-                            }}
-                          >
-                            <Icon name="external" size={11} /> View Results
-                          </button>
+                        {s.status === "waiting" ? (
+                          <>
+                            <button
+                              type="button"
+                              className="proctor-btn-approve"
+                              disabled={busy}
+                              title="Terima peserta masuk ujian"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void runQuickAction(s, "accept");
+                              }}
+                            >
+                              <Icon name="check" size={11} /> Terima
+                            </button>
+                            <button
+                              type="button"
+                              className="proctor-btn-reject"
+                              disabled={busy}
+                              title="Tolak permintaan peserta"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void runQuickAction(s, "reject", "Ditolak oleh pengawas");
+                              }}
+                            >
+                              Tolak
+                            </button>
+                          </>
+                        ) : isCompleted ? (
+                          <>
+                            <button
+                              type="button"
+                              className="proctor-btn-view-results"
+                              title="Lihat hasil ujian peserta"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void detail(s);
+                              }}
+                            >
+                              <Icon name="external" size={11} /> Hasil
+                            </button>
+                            <button
+                              type="button"
+                              className="proctor-btn-kick"
+                              title="Keluarkan peserta dari ujian"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setStudent(s);
+                                setAction("kick");
+                              }}
+                            >
+                              <Icon name="kick" size={11} /> Keluarkan
+                            </button>
+                          </>
                         ) : (
-                          <button
-                            type="button"
-                            className="proctor-btn-unlock"
-                            disabled={!s.isLocked}
-                            title={s.isLocked ? "Buka kunci siswa" : "Siswa tidak terkunci"}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (s.isLocked) void runQuickAction(s, "unlock");
-                            }}
-                          >
-                            <Icon name="unlock" size={11} /> Unlock
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="proctor-btn-unlock"
+                              disabled={!s.isLocked || busy}
+                              title={s.isLocked ? "Buka kunci siswa" : "Siswa tidak terkunci"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (s.isLocked) void runQuickAction(s, "unlock");
+                              }}
+                            >
+                              <Icon name="unlock" size={11} /> Buka
+                            </button>
+                            <button
+                              type="button"
+                              className="proctor-btn-kick"
+                              title="Keluarkan peserta dari ujian"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setStudent(s);
+                                setAction("kick");
+                              }}
+                            >
+                              <Icon name="kick" size={11} /> Keluarkan
+                            </button>
+                          </>
                         )}
-                        <button
-                          type="button"
-                          className="proctor-btn-kick"
-                          title="Keluarkan peserta dari ujian"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setStudent(s);
-                            setAction("kick");
-                          }}
-                        >
-                          <Icon name="kick" size={11} /> Kick Participant
-                        </button>
                       </div>
                     </MotionButton>
                   );
@@ -1296,8 +1697,30 @@ export function Monitoring() {
 
               {!filteredStudents.length && (
                 <div className="staff-empty" style={{ marginTop: 20 }}>
-                  <h3>{query ? "Peserta tidak ditemukan" : "Belum ada peserta"}</h3>
-                  <p>{query ? "Coba kata pencarian lain." : "Bagikan kode ujian agar peserta dapat bergabung."}</p>
+                  <h3>
+                    {query
+                      ? "Peserta tidak ditemukan"
+                      : studentFilter === "completed"
+                      ? "Belum ada peserta selesai"
+                      : studentFilter === "locked"
+                      ? "Tidak ada peserta terkunci"
+                      : studentFilter === "lobby"
+                      ? "Tidak ada peserta di lobby"
+                      : studentFilter === "in-progress"
+                      ? "Belum ada peserta mengerjakan"
+                      : "Belum ada peserta"}
+                  </h3>
+                  <p>
+                    {query
+                      ? "Coba kata pencarian lain."
+                      : studentFilter === "locked"
+                      ? "Peserta yang terkunci akan muncul di sini sampai kunci dibuka atau ujian selesai."
+                      : studentFilter === "lobby"
+                      ? "Peserta yang menunggu persetujuan pengawas akan muncul di sini."
+                      : studentFilter === "completed"
+                      ? "Peserta yang sudah mengumpulkan ujian akan muncul di sini."
+                      : "Bagikan kode ujian agar peserta dapat bergabung."}
+                  </p>
                 </div>
               )}
 
@@ -1325,174 +1748,6 @@ export function Monitoring() {
                 </nav>
               )}
             </div>
-
-            {/* Right Column: Live Event Feed & Floating Lobby Card */}
-            <aside className="proctor-feed-panel">
-              <div className="proctor-feed-head">
-                <div>
-                  <div className="proctor-feed-title-wrap">
-                    <span className="proctor-feed-icon-badge">
-                      <Icon name="broadcast" size={17} />
-                    </span>
-                    <h3>Live Event Feed</h3>
-                  </div>
-                  <p className="proctor-feed-sub">Real-time proctoring activity</p>
-                </div>
-                <span className="proctor-live-badge" style={{ fontSize: 9, padding: "2px 7px" }}>
-                  <span className="proctor-live-dot" /> Live
-                </span>
-              </div>
-
-              <div className="proctor-feed-pills">
-                <button
-                  type="button"
-                  className={`proctor-feed-pill ${feedFilter === "all" ? "active" : ""}`}
-                  onClick={() => setFeedFilter("all")}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  className={`proctor-feed-pill ${feedFilter === "lobby" ? "active" : ""}`}
-                  onClick={() => {
-                    setFeedFilter("lobby");
-                    setShowLobbyPopup(true);
-                  }}
-                >
-                  <Icon name="users" size={11} /> Lobby
-                  {waitingStudents.length > 0 && (
-                    <span className="proctor-feed-counter">{waitingStudents.length}</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className={`proctor-feed-pill ${feedFilter === "violations" ? "active" : ""}`}
-                  onClick={() => setFeedFilter("violations")}
-                >
-                  Violations
-                </button>
-                <button
-                  type="button"
-                  className={`proctor-feed-pill ${feedFilter === "status" ? "active" : ""}`}
-                  onClick={() => setFeedFilter("status")}
-                >
-                  Status
-                </button>
-                <button
-                  type="button"
-                  className={`proctor-feed-pill ${feedFilter === "system" ? "active" : ""}`}
-                  onClick={() => setFeedFilter("system")}
-                >
-                  System
-                </button>
-              </div>
-
-              {/* Feed Timeline List */}
-              <div className="proctor-feed-list">
-                {filteredFeed.map((item) => (
-                  <div key={item.id} className="proctor-feed-item">
-                    <div className={`proctor-feed-item-icon ${item.type}`}>
-                      {item.type === "violation" && <Icon name="flag" size={13} />}
-                      {item.type === "warning" && <Icon name="alert" size={13} />}
-                      {item.type === "locked" && <Icon name="lock" size={13} />}
-                      {item.type === "completed" && <Icon name="check" size={13} />}
-                      {item.type === "system" && <Icon name="monitor" size={13} />}
-                    </div>
-
-                    <div className="proctor-feed-item-content">
-                      <strong>{item.title}</strong>
-                      <span>{item.description}</span>
-                    </div>
-
-                    <span className="proctor-feed-item-time">{item.time}</span>
-                  </div>
-                ))}
-              </div>
-
-              {/* Floating / Pop-up Lobby Requests Card */}
-              {waitingStudents.length > 0 && showLobbyPopup && (
-                <div className="proctor-lobby-popup">
-                  <div className="proctor-lobby-head">
-                    <div className="proctor-lobby-title-wrap">
-                      <div className="proctor-lobby-icon">
-                        <Icon name="users" size={16} />
-                      </div>
-                      <div>
-                        <h4>Lobby Requests</h4>
-                        <p>
-                          Students who apply to join the quiz are added to the lobby and require your approval to enter immediately.
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="proctor-lobby-close"
-                      aria-label="Tutup permintaan lobby"
-                      onClick={() => setShowLobbyPopup(false)}
-                    >
-                      ✕
-                    </button>
-                  </div>
-
-                  <div className="proctor-lobby-subbar">
-                    <span>{waitingStudents.length} pending requests</span>
-                    <span style={{ color: "#169453", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <span className="proctor-act-dot green" /> Real-time
-                    </span>
-                  </div>
-
-                  <div className="proctor-lobby-list">
-                    {waitingStudents.map((w) => (
-                      <div key={w.id} className="proctor-lobby-row">
-                        <div className="proctor-lobby-row-info">
-                          <span className="proctor-avatar-circle" style={{ width: 28, height: 28, fontSize: 10 }}>
-                            {w.name
-                              .split(/\s+/)
-                              .slice(0, 2)
-                              .map((x) => x[0])
-                              .join("")
-                              .toUpperCase()}
-                          </span>
-                          <div className="proctor-lobby-details">
-                            <strong>{w.name}</strong>
-                            <span>
-                              {snapshot.exam.className || "CS201"} | {w.nisn}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="proctor-lobby-row-bottom">
-                          <span className="proctor-lobby-time">Requested at 10:18 AM</span>
-                          <div className="proctor-lobby-row-actions">
-                            <button
-                              type="button"
-                              className="proctor-btn-view"
-                              onClick={() => void detail(w)}
-                            >
-                              <Icon name="eye" size={11} /> View
-                            </button>
-                            <button
-                              type="button"
-                              className="proctor-btn-approve"
-                              onClick={() => void runQuickAction(w, "accept")}
-                            >
-                              <Icon name="check" size={11} /> Approve
-                            </button>
-                            <button
-                              type="button"
-                              className="proctor-btn-reject"
-                              onClick={() => void runQuickAction(w, "reject", "Ditolak oleh pengawas")}
-                            >
-                              ✕ Reject
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </aside>
           </div>
         </>
       )}

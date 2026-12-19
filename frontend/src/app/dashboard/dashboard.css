@@ -3337,17 +3337,17 @@ math-field::part(menu-toggle) {
 /* 5 Metrics Cards Grid */
 .proctor-metrics-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 @media (max-width: 1080px) {
   .proctor-metrics-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 640px) {
   .proctor-metrics-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 }
 .proctor-metric-card {
@@ -3364,6 +3364,147 @@ math-field::part(menu-toggle) {
 .proctor-metric-card:hover {
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
+}
+.proctor-time-inline-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+.proctor-metric-info .proctor-time-static {
+  font-size: 16px;
+  font-weight: 750;
+  color: #17171a;
+  line-height: 1.1;
+  margin-bottom: 0;
+  font-variant-numeric: tabular-nums;
+}
+.proctor-metric-info .proctor-time-sep {
+  font-size: 15px;
+  font-weight: 700;
+  color: #7c7a86;
+  line-height: 1.1;
+  margin-bottom: 0;
+  padding: 0 2px;
+}
+.proctor-metric-info .proctor-clock-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  margin-bottom: 0;
+  border: 0;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1.1;
+}
+.staff-app .proctor-metric-card .proctor-clock-field input.proctor-clock-slot {
+  width: 21px;
+  min-width: 21px;
+  max-width: 21px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1.5px solid transparent;
+  border-radius: 2px 2px 0 0;
+  background: transparent;
+  box-shadow: none;
+  color: #17171a;
+  caret-color: #625080;
+  font-size: 16px;
+  font-weight: 750;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.12s, color 0.12s;
+}
+.staff-app .proctor-metric-card .proctor-clock-field input.proctor-clock-slot:hover {
+  border-bottom-color: #c2b8df;
+}
+.proctor-time-inline-row:focus-within .proctor-time-static,
+.proctor-time-inline-row.is-editing .proctor-time-static,
+.proctor-time-inline-row:focus-within .proctor-time-sep,
+.proctor-time-inline-row.is-editing .proctor-time-sep,
+.proctor-time-inline-row:focus-within .proctor-clock-dot,
+.proctor-time-inline-row.is-editing .proctor-clock-dot,
+.staff-app .proctor-metric-card .proctor-time-inline-row:focus-within input.proctor-clock-slot,
+.staff-app .proctor-metric-card .proctor-time-inline-row.is-editing input.proctor-clock-slot {
+  color: #6d28d9;
+}
+.staff-app .proctor-metric-card .proctor-clock-field input.proctor-clock-slot:focus {
+  border: 0;
+  border-bottom: 1.5px solid #6d28d9;
+  box-shadow: none;
+  background: transparent;
+  color: #5b21b6;
+  animation: proctorClockBlink 1s ease-in-out infinite;
+}
+@keyframes proctorClockBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .staff-app .proctor-metric-card .proctor-clock-field input.proctor-clock-slot:focus {
+    animation: none;
+  }
+}
+.proctor-metric-info .proctor-clock-dot {
+  font-size: 18px;
+  font-weight: 750;
+  color: #17171a;
+  line-height: 1.1;
+  margin-bottom: 0;
+  user-select: none;
+}
+.proctor-time-inline-save,
+.proctor-time-inline-cancel {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.proctor-time-inline-save {
+  background: #169453;
+  color: #ffffff;
+}
+.proctor-time-inline-save:hover:not(:disabled) {
+  background: #127a44;
+}
+.proctor-time-inline-cancel {
+  background: #fee2e2;
+  color: #dc2626;
+  border-color: #fecaca;
+  font-size: 14px;
+  line-height: 1;
+}
+.proctor-time-inline-cancel:hover:not(:disabled) {
+  background: #fecaca;
+  color: #b91c1c;
+}
+.proctor-time-edit-icon {
+  width: 24px;
+  height: 24px;
+  margin-left: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #7c7a86;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.12s, color 0.12s;
+}
+.proctor-time-edit-icon:hover {
+  background: #f3f0fa;
+  color: #4c1d95;
 }
 .proctor-metric-icon {
   width: 40px;
@@ -3440,17 +3581,12 @@ math-field::part(menu-toggle) {
   font-variant-numeric: tabular-nums;
 }
 
-/* Two-Column Main Split */
+/* Main Student Monitoring Container */
 .proctor-main-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 350px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   align-items: start;
-}
-@media (max-width: 1080px) {
-  .proctor-main-split {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* Left Column: Filter Bar */
@@ -3495,6 +3631,22 @@ math-field::part(menu-toggle) {
 }
 .proctor-filter-btn.active:not(:has(.proctor-filter-thumb)) {
   background: #17171a;
+}
+.proctor-filter-btn.lobby {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+}
+.proctor-filter-btn.lobby:hover:not(:disabled) {
+  background: #e0e7ff;
+  color: #312e81;
+  border-color: #a5b4fc;
+}
+.proctor-filter-btn.lobby.active,
+.proctor-filter-btn.lobby.active:not(:has(.proctor-filter-thumb)) {
+  background: #4338ca;
+  border-color: #4338ca;
+  color: #ffffff;
 }
 .proctor-filter-thumb {
   background: #17171a;
