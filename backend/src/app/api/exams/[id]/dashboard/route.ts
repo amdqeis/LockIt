@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -17,7 +17,7 @@ type OverviewRow = {
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await authenticateTeacher(req);
+    const teacher = await authenticateTeacher(req);
     const { id } = await params;
 
     const [exam, [overview]] = await Promise.all([
@@ -25,6 +25,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         where: { id },
         select: {
           id: true,
+          teacherId: true,
           title: true,
           className: true,
           accessCode: true,
@@ -59,6 +60,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     const activeCount = overview?.activeCount ?? 0;
     const disconnectedCount = overview?.disconnectedCount ?? 0;

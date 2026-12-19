@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
+import { retrySerializable } from "@/lib/transaction-retry";
 
 export async function POST(
   req: NextRequest,
@@ -16,6 +17,7 @@ export async function POST(
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
     if (!["draft", "active"].includes(exam.status) || (exam.endTime && exam.endTime <= new Date())) return errorResponse("INVALID_STATE", "Ujian tidak menerima peserta saat ini", 409);
 
     const student = await prisma.student.findUnique({
@@ -26,7 +28,7 @@ export async function POST(
       return errorResponse("NOT_FOUND", "Data peserta tidak ditemukan di ujian ini", 404);
     }
 
-    const decision = await prisma.$transaction(async (tx) => {
+    const decision = await retrySerializable(() => prisma.$transaction(async (tx) => {
       const currentExam = await tx.exam.findUnique({ where: { id }, select: { status: true, startTime: true, endTime: true } });
       if (!currentExam || (currentExam.status !== "draft" && currentExam.status !== "active") || (currentExam.endTime && currentExam.endTime <= new Date())) return null;
       const status = currentExam.status === "active" ? "active" as const : "accepted" as const;
@@ -37,7 +39,7 @@ export async function POST(
       if (!changed.count) return false;
       await tx.admissionHistory.create({ data: { studentId: sid, teacherId: teacher.teacherId, action: "approved" } });
       return { status, startTime: currentExam.startTime, endTime: currentExam.endTime };
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable" }));
     if (decision === null) return errorResponse("INVALID_STATE", "Ujian tidak menerima peserta saat ini", 409);
     if (!decision) return errorResponse("INVALID_STATE", "Hanya peserta yang menunggu dapat diterima", 409);
     const updated = { ...student, status: decision.status };

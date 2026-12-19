@@ -2,6 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { errorResponse } from "@/lib/response";
 import { handleExamSubmit } from "@/services/exam-submission";
 
+function finalizeSubmissionResponse(response: NextResponse) {
+  response.cookies.set("studentSession", "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: "/",
+    maxAge: 0,
+  });
+  return response;
+}
+
 export async function POST(req: NextRequest) {
   let rawBody: string;
   try {
@@ -17,8 +28,9 @@ export async function POST(req: NextRequest) {
     buildFallbackRequest: () => req,
   });
 
-  return NextResponse.json(result.body, {
+  const response = NextResponse.json(result.body, {
     status: result.status,
     headers: { "Cache-Control": "private, no-store" },
   });
+  return result.status === 200 ? finalizeSubmissionResponse(response) : response;
 }

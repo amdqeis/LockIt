@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -17,10 +17,11 @@ export async function POST(
     const teacher = await authenticateTeacher(req);
     const { id, sid } = await params;
 
-    const exam = await prisma.exam.findUnique({ where: { id }, select: { id: true, status: true } });
+    const exam = await prisma.exam.findUnique({ where: { id }, select: { id: true, status: true, teacherId: true } });
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
     if (exam.status === "ended" || exam.status === "archived") {
       return errorResponse("INVALID_STATE", "Peserta tidak dapat dikeluarkan setelah ujian selesai", 409);
     }

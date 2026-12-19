@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
 
     if (existingToken) {
       const existingPayload = verifyStudentSessionToken(existingToken);
-      if (existingPayload && existingPayload.examId === exam.id) {
+      if (existingPayload && existingPayload.examId === exam.id && existingPayload.nisn === nisn) {
         const studentFromToken = await prisma.student.findUnique({
           where: { id: existingPayload.studentId },
           select: { status: true },

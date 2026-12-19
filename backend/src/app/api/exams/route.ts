@@ -8,6 +8,7 @@ import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response
 import { AppError } from "@/lib/errors";
 import { validateQuestionSelectionCount } from "@/lib/exam-question-selection";
 import { normalizeQuestionForDb } from "@/services/question-parser";
+import { violationPolicySchema } from "@/lib/proctoring-events";
 
 const createExamSchema = z.object({
   title: z.string().min(3, "Judul ujian minimal 3 karakter"),
@@ -25,21 +26,7 @@ const createExamSchema = z.object({
   bankId: z.string().min(1).nullable().optional(),
   bankRevision: z.number().int().positive().nullable().optional(),
   questionIds: z.array(z.string().min(1)).min(1).max(200).nullable().optional(),
-  violationPolicy: z
-    .object({
-      max_violations: z.number().int().min(1).default(3),
-      action: z.enum(["warning", "lock", "review", "auto_end"]).default("lock"),
-      detect_copy_paste: z.boolean().optional(),
-      detect_right_click: z.boolean().default(true),
-      detect_devtools: z.boolean().default(true),
-      detect_tab_switch: z.boolean().default(true),
-      detect_fullscreen_exit: z.boolean().default(true),
-      detect_screenshot: z.boolean().default(true),
-      detect_ip_change: z.boolean().default(true),
-      detect_focus_loss: z.boolean().default(true),
-      detect_split_screen: z.boolean().default(true),
-    })
-    .passthrough()
+  violationPolicy: violationPolicySchema
     .default({
       max_violations: 3,
       action: "lock",

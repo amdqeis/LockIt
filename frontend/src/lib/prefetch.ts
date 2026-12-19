@@ -14,64 +14,64 @@ const routeDataPrefetchers: Record<string, () => void> = {
       "/api/dashboard/overview",
       () => staffApi("/api/dashboard/overview"),
       30000
-    );
+    ).catch(() => {});
   },
   "/dashboard/ujian": () => {
     void queryCache.prefetch(
       "/api/exams?limit=25",
       () => staffApi("/api/exams?limit=25"),
       60000
-    );
+    ).catch(() => {});
   },
   "/dashboard/bank-soal": () => {
     void queryCache.prefetch(
       "/api/subjects",
       () => staffApi("/api/subjects"),
       300000
-    );
+    ).catch(() => {});
     void queryCache.prefetch(
       "/api/question-banks?limit=25",
       () => staffApi("/api/question-banks?limit=25"),
       60000
-    );
+    ).catch(() => {});
   },
   "/dashboard/monitoring": () => {
     void queryCache.prefetch(
       "/api/exams?status=active",
       () => staffApi("/api/exams?limit=25"),
       30000
-    );
+    ).catch(() => {});
   },
   "/dashboard/hasil": () => {
     void queryCache.prefetch(
       "/api/dashboard/results/facets",
       () => staffApi("/api/dashboard/results/facets"),
       300000
-    );
+    ).catch(() => {});
   },
   "/dashboard/guru": () => {
     void queryCache.prefetch(
       "/api/admin/teachers?page=1&limit=25",
       () => staffApi("/api/admin/teachers?page=1&limit=25"),
       60000
-    );
+    ).catch(() => {});
   },
   "/dashboard/siswa": () => {
     void queryCache.prefetch(
       "/api/academic/grade-levels",
       () => staffApi("/api/academic/grade-levels"),
       300000
-    );
+    ).catch(() => {});
     void queryCache.prefetch(
       "/api/academic/classrooms",
       () => staffApi("/api/academic/classrooms"),
       300000
-    );
+    ).catch(() => {});
     void queryCache.prefetch(
       "/api/admin/students?page=1&limit=25",
       () => staffApi("/api/admin/students?page=1&limit=25"),
       60000
-    );
+    ).catch(() => {});
   },
 };
 

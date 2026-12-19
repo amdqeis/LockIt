@@ -34,6 +34,8 @@ type Collected = {
   examId: string;
   title: string;
   settings: unknown;
+  examStatus: string;
+  examEndTime: Date | null;
   submittedAt: Date;
 };
 
@@ -76,7 +78,7 @@ export async function collectBoundExamStudent(req: NextRequest) {
       WHERE s.id = l.id
         AND e.status = 'active'
         AND (e.end_time IS NULL OR e.end_time > clock_timestamp())
-      RETURNING s.id, s.name, s.exam_id AS "examId", e.title, e.settings, s.submitted_at AS "submittedAt"
+      RETURNING s.id, s.name, s.exam_id AS "examId", e.title, e.settings, e.status AS "examStatus", e.end_time AS "examEndTime", s.submitted_at AS "submittedAt"
     ), queued AS (
       INSERT INTO grading_jobs (student_id) SELECT id FROM collected ON CONFLICT (student_id) DO NOTHING
     )
@@ -90,13 +92,16 @@ export function submissionReceipt(
     id: string;
     name: string;
     submittedAt: Date | null;
-    exam: { title: string; settings: unknown; status?: string; endTime?: Date | null };
+    exam: { title: string; settings: unknown; status?: string; endTime?: Date | string | null };
   },
   job: Prisma.GradingJobGetPayload<{ select: typeof receiptJobSelect }> | null,
 ) {
   const settings = student.exam.settings && typeof student.exam.settings === "object"
     ? student.exam.settings as Record<string, unknown> : {};
   const showScoreToStudent = settings.show_score_to_student !== false;
+  const examEnded = student.exam.status !== undefined
+    ? isExamEnded({ status: student.exam.status, endTime: student.exam.endTime ?? null })
+    : false;
   return {
     message: "Ujian berhasil dikumpulkan. Terima kasih telah mengerjakan!",
     studentId: student.id,
@@ -106,9 +111,7 @@ export function submissionReceipt(
     submittedAt: student.submittedAt?.toISOString() ?? null,
     showScoreToStudent,
     allowAnswerReview: settings.allow_answer_review === true,
-    canReview: settings.allow_answer_review === true
-      && isExamEnded({ status: student.exam.status ?? "active", endTime: student.exam.endTime })
-      && (!job || job.status === "completed"),
+    canReview: settings.allow_answer_review === true && examEnded && (!job || job.status === "completed"),
     gradingStatus: job?.status ?? "completed",
     score: showScoreToStudent && job?.status === "completed" ? job.finalScore : null,
     ...(showScoreToStudent && job?.status === "completed" ? { pendingManualCount: job.pendingManualCount ?? 0 } : {}),

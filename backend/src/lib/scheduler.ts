@@ -46,7 +46,12 @@ export function scheduleExamAutoEnd(examId: string, endTime: Date, ioInstance?: 
       logger.info("Auto-ending exam", { examId });
       await executeExamEnd(examId, ioInstance, true);
     } catch (err) {
-      logger.error("Error auto-ending exam", { examId, err: String(err) });
+      logger.error("Error auto-ending exam, retrying once in 10s", { examId, err: String(err) });
+      setTimeout(() => {
+        void executeExamEnd(examId, ioInstance, true).catch((retryErr) => {
+          logger.error("Retry auto-ending exam failed", { examId, err: String(retryErr) });
+        });
+      }, 10_000).unref();
     } finally {
       if (state.activeTimers.get(examId) === timer) state.activeTimers.delete(examId);
     }
@@ -107,6 +112,23 @@ export async function executeExamEnd(examId: string, ioInstance?: any, onlyIfExp
 }
 
 // Reschedule all active exams on server boot
+let sweepIntervalStarted = false;
+
+export async function sweepExpiredExams(ioInstance?: any) {
+  try {
+    const expired = await prisma.exam.findMany({
+      where: { status: "active", endTime: { lte: new Date() } },
+      select: { id: true },
+      take: 25,
+    });
+    for (const exam of expired) {
+      await executeExamEnd(exam.id, ioInstance);
+    }
+  } catch (err) {
+    logger.error(`Error sweeping expired exams`, { err: String(err) });
+  }
+}
+
 export async function rescheduleActiveExamsOnBoot(ioInstance?: any) {
   if (!state.sweepStarted) {
     state.sweepStarted = true;
@@ -132,6 +154,13 @@ export async function rescheduleActiveExamsOnBoot(ioInstance?: any) {
     timer.unref();
   }
   try {
+    if (!sweepIntervalStarted && typeof setInterval !== "undefined") {
+      sweepIntervalStarted = true;
+      const sweepTimer = setInterval(() => {
+        void sweepExpiredExams(ioInstance);
+      }, 45_000);
+      sweepTimer.unref();
+    }
     const activeExams = await prisma.exam.findMany({
       where: { status: "active" },
       select: { id: true, endTime: true },

@@ -77,6 +77,7 @@ export async function GET(req: NextRequest) {
       return errorResponse("STUDENT_KICKED", `Kamu telah dikeluarkan dari ujian ini: ${student.kickReason || "oleh pengawas"}`, 403);
     }
     if (student.isLocked) return errorResponse("STUDENT_LOCKED", "Sesi Anda terkunci. Hubungi pengawas.", 403);
+    if (student.recoveryRequired) return errorResponse("RECOVERY_REQUIRED", "Sesi memerlukan pemulihan setelah pelanggaran sebelum melanjutkan ujian.", 403);
 
     const [fetchedQuestions, answers] = await Promise.all([
       readExamQuestions(exam.id, exam.revision),

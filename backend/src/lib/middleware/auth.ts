@@ -32,7 +32,7 @@ export async function authenticateTeacher(req: NextRequest): Promise<TeacherJwtP
     throw new UnauthorizedError("Akun guru tidak aktif atau tidak ditemukan.");
   }
 
-  if (payload.sessionVersion && teacher.sessionVersion !== payload.sessionVersion) {
+  if (!payload.sessionVersion || teacher.sessionVersion !== payload.sessionVersion) {
     throw new UnauthorizedError("Sesi telah dibatalkan atau dipulihkan. Silakan login kembali.");
   }
 
@@ -46,6 +46,12 @@ export async function authenticateTeacher(req: NextRequest): Promise<TeacherJwtP
 // ─── RBAC GUARD ──────────────────────────────────────────────────────────────
 // Role diambil dari JWT (di-sign server) — tidak bisa ditamper client.
 // Tidak butuh DB lookup tambahan sehingga latency guard ini minimal.
+
+export function assertTeacherExamAccess(teacher: TeacherJwtPayload, exam: { teacherId: string }): void {
+  if (process.env.EDUQUAS_STRICT_EXAM_OWNERSHIP === "1" && teacher.role !== "ADMIN" && exam.teacherId !== teacher.teacherId) {
+    throw new ForbiddenError("Anda tidak memiliki akses ke ujian ini.");
+  }
+}
 
 export async function requireAdmin(req: NextRequest): Promise<TeacherJwtPayload> {
   const payload = await authenticateTeacher(req);

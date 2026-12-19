@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -22,7 +22,7 @@ type RecentViolationRow = {
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await authenticateTeacher(req);
+    const teacher = await authenticateTeacher(req);
     const { id } = await params;
 
     // HIGH-02: Pagination params
@@ -49,11 +49,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
     const exam = await prisma.exam.findUnique({
       where: { id },
-      select: { id: true, _count: { select: { questions: true } } },
+      select: { id: true, teacherId: true, _count: { select: { questions: true } } },
     });
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     const [students, total] = await Promise.all([
       prisma.student.findMany({

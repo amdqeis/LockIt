@@ -13,7 +13,40 @@ import { NextRequest, NextResponse } from "next/server";
  *   const log = createRequestLogger(req.headers.get("x-request-id") ?? undefined);
  *   // X-Request-ID di response sudah di-set otomatis oleh middleware ini.
  */
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+function getAllowedOrigins(): Set<string> {
+  const configured = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const origins = new Set(configured);
+  if (process.env.NODE_ENV !== "production") {
+    origins.add("http://localhost:3000");
+    origins.add("http://127.0.0.1:3000");
+    origins.add("http://localhost:3001");
+    origins.add("http://127.0.0.1:3001");
+    origins.add("http://localhost:3002");
+    origins.add("http://127.0.0.1:3002");
+  }
+  return origins;
+}
+
 export function middleware(req: NextRequest) {
+  if (MUTATING_METHODS.has(req.method)) {
+    const origin = req.headers.get("origin");
+    if (origin) {
+      const allowed = getAllowedOrigins();
+      const requestOrigin = req.nextUrl.origin;
+      if (origin !== requestOrigin && !allowed.has(origin)) {
+        return NextResponse.json(
+          { success: false, error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin permintaan tidak diizinkan." } },
+          { status: 403 }
+        );
+      }
+    }
+  }
+
   const existingId = req.headers.get("x-request-id");
   const requestId = existingId ?? crypto.randomUUID();
 

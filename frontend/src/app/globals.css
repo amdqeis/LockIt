@@ -200,6 +200,9 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .state-page p { line-height: 1.6; }
 .state-page button { margin-right: 15px; }
 .exam-page { width: min(860px, calc(100% - 48px)); margin: 0 auto; padding: 38px 0 80px; }
+.exam-protected { user-select: none; -webkit-user-select: none; }
+.exam-protected input, .exam-protected textarea { user-select: text; -webkit-user-select: text; }
+@media print { .exam-page, .exam-workspace { display: none !important; } }
 .exam-header { display: flex; justify-content: space-between; gap: 24px; align-items: start; padding-bottom: 24px; border-bottom: 1px solid #d9d8dd; }
 .exam-header > div:first-child { min-width: 0; }
 .exam-header h1 { margin: 5px 0 4px; font-size: clamp(23px, 3vw, 30px); letter-spacing: -.03em; overflow-wrap: anywhere; }

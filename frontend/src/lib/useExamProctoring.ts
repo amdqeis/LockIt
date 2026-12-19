@@ -369,7 +369,7 @@ export function useExamProctoring(
   }, [examId, studentId, locked, paused]);
 
   useEffect(() => {
-    if (!examId || !studentId) return;
+    if (!examId || !studentId || paused) return;
     const owner = `eduquas:pending-events:${examId}:${studentId}`;
     if (queueOwner.current !== owner) {
       queueOwner.current = owner;

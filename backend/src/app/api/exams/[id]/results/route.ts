@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { getExamResults } from "@/services/grading";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
@@ -9,6 +9,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   try {
     const teacher = await authenticateTeacher(req);
     const { id } = await params;
+
+    const exam = await prisma.exam.findUnique({ where: { id }, select: { teacherId: true } });
+    if (!exam) {
+      return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
+    }
+    assertTeacherExamAccess(teacher, exam);
 
     let results;
     try {

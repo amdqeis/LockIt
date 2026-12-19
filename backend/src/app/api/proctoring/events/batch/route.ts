@@ -89,6 +89,19 @@ export async function POST(req: NextRequest) {
           autoEnded: false,
         };
       }
+      if (!["active", "disconnected"].includes(current.status)) {
+        throw new AppError("EXAM_NOT_ACTIVE", "Sesi proctoring tidak aktif", 403);
+      }
+      if (current.isLocked) {
+        return {
+          insertedCount: 0,
+          current,
+          freshEvents: [] as typeof candidateEvents,
+          wasLocked: true,
+          screenshotLock: false,
+          autoEnded: false,
+        };
+      }
       const existing = await tx.proctoringEvent.findMany({
         where: { studentId: student.id, incidentId: { in: candidateEvents.map((event) => event.incidentId) } },
         select: { incidentId: true },
@@ -125,10 +138,12 @@ export async function POST(req: NextRequest) {
 
       const counts = freshEvents.filter((event) => isViolation(event.eventType, policy)).length;
       const cycleCount = current.violationCycleCount + counts;
-      const screenshotLock = freshEvents.some((event) => event.eventType === "screenshot") && isScreenshotDetectionEnabled(policy);
+      const screenshotIncident = freshEvents.some((event) => event.eventType === "screenshot") && isScreenshotDetectionEnabled(policy);
+      const enforcesBlocking = policyAction === "lock" || policyAction === "auto_end";
+      const screenshotLock = screenshotIncident && enforcesBlocking;
       const thresholdReached = counts > 0 && cycleCount >= maxViolations;
-      const shouldAutoEnd = !screenshotLock && policyAction === "auto_end" && thresholdReached;
-      const shouldLock = screenshotLock || (!shouldAutoEnd && policyAction === "lock" && thresholdReached);
+      const shouldAutoEnd = policyAction === "auto_end" && (screenshotLock || thresholdReached);
+      const shouldLock = !shouldAutoEnd && policyAction === "lock" && (screenshotLock || thresholdReached);
       const shouldRequireRecovery = !shouldLock && !shouldAutoEnd && (current.recoveryRequired || (counts > 0 && cycleCount >= 2));
       const submittedAt = shouldAutoEnd ? now : undefined;
       const updated = counts || shouldLock || shouldAutoEnd || (shouldRequireRecovery !== current.recoveryRequired)
@@ -175,12 +190,14 @@ export async function POST(req: NextRequest) {
         recoveryRequired: result.current.recoveryRequired,
         isLocked: result.current.isLocked, eventsCount: result.insertedCount,
       });
-      for (const event of result.freshEvents) {
-        if (event.eventType === "screenshot" && isScreenshotDetectionEnabled(policy)) {
-          io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("screenshot_detected", {
-            studentId: student.id, name: student.name, nisn: student.nisn,
-            timestamp: new Date().toISOString(), violationCount: result.current.violationCount,
-          });
+      if (!result.wasLocked && result.screenshotLock) {
+        for (const event of result.freshEvents) {
+          if (event.eventType === "screenshot") {
+            io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("screenshot_detected", {
+              studentId: student.id, name: student.name, nisn: student.nisn,
+              timestamp: new Date().toISOString(), violationCount: result.current.violationCount,
+            });
+          }
         }
       }
       if (result.autoEnded) {

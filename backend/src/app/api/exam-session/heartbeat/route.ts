@@ -4,11 +4,63 @@ import { authenticateStudent } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { checkRateLimit, getTrustedClientIp } from "@/lib/rate-limit";
+import { retrySerializable } from "@/lib/transaction-retry";
 import { boundExamSession } from "@/services/exam-submission";
 import { publishStudentHeartbeat, recordBoundHeartbeat } from "@/services/student-heartbeat";
 import { acquireStudentLeaseLock, STUDENT_HEARTBEAT_WRITE_INTERVAL_MS } from "@/lib/student-session";
-import { retrySerializable } from "@/lib/transaction-retry";
+
+const IP_BOUNCE_WINDOW_MS = 120_000;
+const IP_VIOLATION_COOLDOWN_MS = 30_000;
+const MAX_RECENT_IP_TRACKERS = 50_000;
+
+type RecentIpTracker = {
+  lastViolationAt: number;
+  seenIps: Map<string, number>;
+};
+
+function getRecentIpStore(): Map<string, RecentIpTracker> {
+  const runtime = globalThis as typeof globalThis & { eduquasRecentIps?: Map<string, RecentIpTracker> };
+  return (runtime.eduquasRecentIps ??= new Map<string, RecentIpTracker>());
+}
+
+function isIpChangeAllowedByCooldown(
+  studentId: string,
+  oldIp: string | null | undefined,
+  newIp: string,
+  nowMs = Date.now()
+): boolean {
+  if (!oldIp || newIp === "unknown" || oldIp === newIp) return false;
+  const tracker = getRecentIpStore().get(studentId);
+  if (!tracker) return true;
+  const seenAt = tracker.seenIps.get(newIp);
+  const seenRecently = seenAt !== undefined && nowMs - seenAt <= IP_BOUNCE_WINDOW_MS;
+  const withinCooldown = nowMs - tracker.lastViolationAt < IP_VIOLATION_COOLDOWN_MS;
+  return !seenRecently && !withinCooldown;
+}
+
+function recordIpChangeSeen(
+  studentId: string,
+  oldIp: string | null | undefined,
+  newIp: string,
+  countedViolation: boolean,
+  nowMs = Date.now()
+): void {
+  if (!oldIp || newIp === "unknown" || oldIp === newIp) return;
+  const store = getRecentIpStore();
+  if (!store.has(studentId) && store.size >= MAX_RECENT_IP_TRACKERS) {
+    const oldest = store.keys().next().value;
+    if (oldest !== undefined) store.delete(oldest);
+  }
+  const tracker = store.get(studentId) ?? { lastViolationAt: 0, seenIps: new Map<string, number>() };
+  for (const [ip, seenAt] of tracker.seenIps) {
+    if (nowMs - seenAt > IP_BOUNCE_WINDOW_MS) tracker.seenIps.delete(ip);
+  }
+  tracker.seenIps.set(oldIp, nowMs);
+  tracker.seenIps.set(newIp, nowMs);
+  if (countedViolation) tracker.lastViolationAt = nowMs;
+  store.set(studentId, tracker);
+}
 
 function limitHeartbeat(studentId: string) {
   return checkRateLimit(studentId, { windowMs: 60_000, max: 60, keyPrefix: "heartbeat" });
@@ -16,7 +68,7 @@ function limitHeartbeat(studentId: string) {
 
 export async function POST(req: NextRequest) {
   try {
-    const clientIp = getClientIp(req.headers);
+    const clientIp = getTrustedClientIp(req.headers);
     const bound = boundExamSession(req);
     const browserLimit = bound ? limitHeartbeat(bound.studentId) : null;
     if (bound && browserLimit?.success) {
@@ -139,10 +191,13 @@ export async function POST(req: NextRequest) {
       const ipChange = await retrySerializable(() => prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const current = await tx.student.findUniqueOrThrow({ where: { id: student.id } });
         if (current.ipAddress === clientIp) return null;
-        const counts = Boolean(current.ipAddress) && policy.detect_ip_change !== false && !current.isLocked;
+        const allowedByCooldown = isIpChangeAllowedByCooldown(student.id, current.ipAddress, clientIp);
+        const counts = Boolean(current.ipAddress) && policy.detect_ip_change !== false && !current.isLocked && allowedByCooldown;
         const nextCycle = current.violationCycleCount + (counts ? 1 : 0);
-        const shouldLock = counts && nextCycle >= maxViolations && policyAction === "lock";
-        const shouldRequireRecovery = !current.isLocked && !shouldLock && (current.recoveryRequired || nextCycle >= 2);
+        const shouldAutoEnd = counts && nextCycle >= maxViolations && policyAction === "auto_end";
+        const shouldLock = !shouldAutoEnd && counts && nextCycle >= maxViolations && policyAction === "lock";
+        const shouldRequireRecovery = !current.isLocked && !shouldLock && !shouldAutoEnd && (current.recoveryRequired || nextCycle >= 2);
+        const submittedAt = shouldAutoEnd ? new Date() : undefined;
         const changed = await tx.student.updateMany({
           where: { id: student.id, ipAddress: current.ipAddress },
           data: {
@@ -150,20 +205,26 @@ export async function POST(req: NextRequest) {
             ...(counts ? { violationCount: { increment: 1 }, violationCycleCount: { increment: 1 } } : {}),
             ...(shouldLock ? { isLocked: true } : {}),
             ...(shouldRequireRecovery ? { recoveryRequired: true } : {}),
+            ...(shouldAutoEnd ? { status: "submitted", submittedAt } : {}),
           },
         });
         if (!changed.count) return null;
+        if (shouldAutoEnd) {
+          await tx.gradingJob.upsert({ where: { studentId: student.id }, create: { studentId: student.id }, update: {} });
+        }
         const event = current.ipAddress ? await tx.proctoringEvent.create({
           data: {
             studentId: student.id, examId: exam.id, eventType: "ip_change",
-            metadata: { oldIp: current.ipAddress, newIp: clientIp, detectedVia: "heartbeat" },
+            metadata: { oldIp: current.ipAddress, newIp: clientIp, detectedVia: "heartbeat", bounced: !allowedByCooldown },
           },
         }) : null;
         const updated = await tx.student.findUniqueOrThrow({ where: { id: student.id } });
-        return { event, student: updated, shouldLock };
+        return { event, student: updated, shouldLock, shouldAutoEnd, oldIp: current.ipAddress, counts };
       }, { isolationLevel: "Serializable" }), { backoffMs: 25 });
       if (ipChange) {
+        recordIpChangeSeen(student.id, ipChange.oldIp, clientIp, ipChange.counts);
         currentIsLocked = ipChange.student.isLocked;
+        currentStatus = ipChange.student.status;
         currentViolationCount = ipChange.student.violationCount;
         currentViolationCycleCount = ipChange.student.violationCycleCount;
         currentRecoveryRequired = ipChange.student.recoveryRequired;
@@ -178,7 +239,16 @@ export async function POST(req: NextRequest) {
             event: { id: ipChange.event.id, eventType: "ip_change", timestamp: ipChange.event.timestamp.toISOString(), metadata: ipChange.event.metadata },
           });
         }
-        if (ipChange.shouldLock) {
+        if (ipChange.shouldAutoEnd) {
+          const io = (globalThis as any).io;
+          io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_submitted", {
+            studentId: student.id, studentName: student.name, status: "submitted",
+            submittedAt: ipChange.student.submittedAt?.toISOString() ?? new Date().toISOString(),
+          });
+          io?.of("/student-session").to(`student:${student.id}`).emit("session_unavailable", {
+            message: "Batas pelanggaran tercapai dan ujian otomatis dikumpulkan.",
+          });
+        } else if (ipChange.shouldLock) {
           const io = (globalThis as any).io;
           io?.of("/student-session").to(`student:${student.id}`).emit("student_locked", {
             message: "Batas pelanggaran tercapai dan sesi dikunci.", isLocked: true,
@@ -204,6 +274,7 @@ export async function POST(req: NextRequest) {
             name: student.name,
             nisn: student.nisn,
             status: "active",
+            isLocked: currentIsLocked,
             lastSeen: now.toISOString(),
           });
         } catch (socketErr) {

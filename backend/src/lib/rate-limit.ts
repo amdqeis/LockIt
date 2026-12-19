@@ -42,6 +42,8 @@ export function peekRateLimit(identifier: string, options: RateLimitOptions): Ra
   return readRateLimit(identifier, options, false);
 }
 
+const MAX_RATE_LIMIT_ENTRIES = 50_000;
+
 function readRateLimit(identifier: string, options: RateLimitOptions, consume: boolean): RateLimitResult {
   const { windowMs, max, keyPrefix = "" } = options;
   const key = `${keyPrefix}:${identifier}`;
@@ -51,6 +53,16 @@ function readRateLimit(identifier: string, options: RateLimitOptions, consume: b
   const allowed = record.count < max;
   if (allowed && consume) {
     record.count += 1;
+    if (!rateLimitStore.has(key) && rateLimitStore.size >= MAX_RATE_LIMIT_ENTRIES) {
+      for (const [entryKey, entry] of rateLimitStore) {
+        if (now >= entry.resetTime) rateLimitStore.delete(entryKey);
+      }
+      while (rateLimitStore.size >= MAX_RATE_LIMIT_ENTRIES) {
+        const oldestKey = rateLimitStore.keys().next().value;
+        if (oldestKey === undefined) break;
+        rateLimitStore.delete(oldestKey);
+      }
+    }
     rateLimitStore.set(key, record);
   }
   return {
@@ -100,4 +112,8 @@ export function resolveClientIp(
 
 export function getClientIp(headers: Headers): string {
   return validatedIp(headers.get(CLIENT_IP_HEADER)) ?? "127.0.0.1";
+}
+
+export function getTrustedClientIp(headers: Headers): string {
+  return validatedIp(headers.get(CLIENT_IP_HEADER)) ?? "unknown";
 }

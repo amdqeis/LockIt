@@ -7,7 +7,7 @@ import next from "next";
 import { Server as SocketIOServer } from "socket.io";
 import { verifyAccessToken, verifyStudentSessionToken, hashStudentToken } from "./src/lib/auth";
 import { prisma } from "./src/lib/prisma";
-import { CLIENT_IP_HEADER, resolveClientIp } from "./src/lib/rate-limit";
+import { CLIENT_IP_HEADER, checkRateLimit, resolveClientIp } from "./src/lib/rate-limit";
 import { rescheduleActiveExamsOnBoot, cleanupExpiredTokens } from "./src/lib/scheduler";
 import { hashBrowserToken } from "./src/lib/browser-identity";
 import { logger } from "./src/lib/logger";
@@ -130,7 +130,7 @@ app.prepare().then(async () => {
         where: { id: payload.teacherId },
         select: { id: true, role: true, isActive: true, sessionVersion: true },
       });
-      if (!teacher || !teacher.isActive || (payload.sessionVersion && teacher.sessionVersion !== payload.sessionVersion)) {
+      if (!teacher || !teacher.isActive || !payload.sessionVersion || teacher.sessionVersion !== payload.sessionVersion) {
         return next(new Error("Token tidak valid atau sesi dibatalkan"));
       }
 
@@ -152,11 +152,12 @@ app.prepare().then(async () => {
           socket.emit("error", { message: "ID ujian tidak valid" });
           return;
         }
-        const currentTeacher = await prisma.teacher.findUnique({
+        const freshTeacher = await prisma.teacher.findUnique({
           where: { id: teacher.teacherId },
           select: { isActive: true, sessionVersion: true, role: true },
         });
-        if (!currentTeacher || !currentTeacher.isActive || currentTeacher.sessionVersion !== teacher.sessionVersion) {
+        if (!freshTeacher || !freshTeacher.isActive || freshTeacher.sessionVersion !== teacher.sessionVersion) {
+          socket.emit("error", { message: "Sesi telah berakhir" });
           socket.disconnect(true);
           return;
         }
@@ -169,8 +170,7 @@ app.prepare().then(async () => {
           socket.emit("error", { message: "Ujian tidak ditemukan" });
           return;
         }
-
-        if (process.env.EDUQUAS_STRICT_EXAM_OWNERSHIP === "1" && currentTeacher.role !== "ADMIN" && exam.teacherId !== teacher.teacherId) {
+        if (process.env.EDUQUAS_STRICT_EXAM_OWNERSHIP === "1" && freshTeacher.role !== "ADMIN" && exam.teacherId !== teacher.teacherId) {
           socket.emit("error", { message: "Tidak memiliki akses ke ujian ini" });
           return;
         }
@@ -187,8 +187,12 @@ app.prepare().then(async () => {
     });
 
     socket.on("leave_exam_dashboard", (data: { examId?: unknown }) => {
-      if (typeof data?.examId === "string" && data.examId.trim()) {
-        socket.leave(`exam:${data.examId.trim()}`);
+      try {
+        if (typeof data?.examId === "string" && data.examId.trim()) {
+          socket.leave(`exam:${data.examId.trim()}`);
+        }
+      } catch {
+        // Ignore invalid leave payloads
       }
     });
 
@@ -258,8 +262,8 @@ app.prepare().then(async () => {
         }
       }
 
-      if (student.status === "submitted") {
-        return next(new Error("Ujian telah selesai dikumpulkan"));
+      if (["submitted", "kicked", "rejected"].includes(student.status)) {
+        return next(new Error("Sesi ujian tidak lagi tersedia"));
       }
       if (!RESUMABLE_STUDENT_STATUSES.includes(student.status)) {
         return next(new Error("Sesi peserta tidak lagi aktif"));
@@ -282,6 +286,8 @@ app.prepare().then(async () => {
 
     studentLastHeartbeat.set(student.id, Date.now());
 
+    // Enforce single active socket per student by disconnecting stale sockets before joining
+    studentNs.in(`student:${student.id}`).disconnectSockets(false);
     // Join student specific room and exam room
     socket.join(`student:${student.id}`);
     socket.join(`exam:${student.examId}`);
@@ -296,7 +302,7 @@ app.prepare().then(async () => {
         });
       }).catch(() => {});
 
-    // Heartbeat listener (every 10s from client)
+    // Heartbeat listener (rate-limited fallback; main heartbeat uses HTTP endpoint)
     socket.on("heartbeat", async () => {
       try {
         const row = await recordSocketHeartbeat(student.id, socket.data.studentTokenHash);

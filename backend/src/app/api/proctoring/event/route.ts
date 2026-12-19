@@ -94,10 +94,12 @@ export async function POST(req: NextRequest) {
         });
         const counts = isViolation(eventType, policy) ? 1 : 0;
         const cycleCount = current.violationCycleCount + counts;
-        const screenshotLock = eventType === "screenshot" && isScreenshotDetectionEnabled(policy);
+        const screenshotIncident = eventType === "screenshot" && isScreenshotDetectionEnabled(policy);
+        const enforcesBlocking = policyAction === "lock" || policyAction === "auto_end";
+        const screenshotLock = screenshotIncident && enforcesBlocking;
         const thresholdReached = counts > 0 && cycleCount >= maxViolations;
-        const shouldAutoEnd = !screenshotLock && policyAction === "auto_end" && thresholdReached;
-        const shouldLock = screenshotLock || (!shouldAutoEnd && policyAction === "lock" && thresholdReached);
+        const shouldAutoEnd = policyAction === "auto_end" && (screenshotLock || thresholdReached);
+        const shouldLock = !shouldAutoEnd && policyAction === "lock" && (screenshotLock || thresholdReached);
         const shouldRequireRecovery = !shouldLock && !shouldAutoEnd && (current.recoveryRequired || (counts > 0 && cycleCount >= 2));
         const submittedAt = shouldAutoEnd ? new Date() : undefined;
         const updated = counts || shouldLock || shouldAutoEnd || (shouldRequireRecovery !== current.recoveryRequired)
@@ -162,7 +164,6 @@ export async function POST(req: NextRequest) {
         autoEnded: result.autoEnded,
       });
     }
-
     const io = (globalThis as any).io;
     if (result.event && (eventType !== "screenshot" || result.screenshotLock || policyAction !== "lock")) {
       io?.of("/teacher-dashboard").to(`exam:${exam.id}`).emit("student_violation", {

@@ -155,7 +155,10 @@ export function ExamWorkspace({
     displayMode === "all_at_once" ? questions : questions.slice(currentIndex, currentIndex + 1);
 
   return (
-    <div className="exam-workspace">
+    <div
+      className={mode === "taking" ? "exam-workspace exam-protected notranslate" : "exam-workspace"}
+      translate={mode === "taking" ? "no" : undefined}
+    >
       <section className="exam-content" aria-label="Pengerjaan soal">
         {sampleNotice && (
           <div
@@ -180,7 +183,7 @@ export function ExamWorkspace({
               <MotionButton
                 className="question-step"
                 aria-label="Soal sebelumnya"
-                disabled={currentIndex === 0}
+                disabled={disabled || currentIndex === 0}
                 onClick={() => onSelectIndex(currentIndex - 1)}
               >
                 <ArrowIcon back />
@@ -193,7 +196,7 @@ export function ExamWorkspace({
               <MotionButton
                 className="question-step"
                 aria-label="Soal berikutnya"
-                disabled={currentIndex === questions.length - 1}
+                disabled={disabled || currentIndex === questions.length - 1}
                 onClick={() => onSelectIndex(currentIndex + 1)}
               >
                 <ArrowIcon />
@@ -268,7 +271,7 @@ export function ExamWorkspace({
           {displayMode !== "all_at_once" && questions.length > 1 && (
             <MotionButton
               className="secondary-button"
-              disabled={currentIndex === 0}
+              disabled={disabled || currentIndex === 0}
               onClick={() => onSelectIndex(Math.max(0, currentIndex - 1))}
             >
               <ArrowIcon back />
@@ -277,7 +280,7 @@ export function ExamWorkspace({
           )}
 
           {displayMode !== "all_at_once" && currentIndex < questions.length - 1 ? (
-            <MotionButton className="primary-button" onClick={() => onSelectIndex(currentIndex + 1)}>
+            <MotionButton className="primary-button" disabled={disabled} onClick={() => onSelectIndex(currentIndex + 1)}>
               Berikutnya
               <ArrowIcon />
             </MotionButton>
@@ -362,6 +365,7 @@ export function ExamWorkspace({
                 key={question.id}
                 type="button"
                 className={itemClass}
+                disabled={disabled}
                 aria-current={isCurrent ? "step" : undefined}
                 aria-label={`Soal ${qIndex + 1}${isCurrent ? ", sedang dibuka" : ""}`}
                 onClick={() => onSelectIndex(qIndex)}

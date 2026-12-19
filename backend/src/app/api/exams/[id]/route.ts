@@ -1,7 +1,7 @@
 import { retrySerializable } from "@/lib/transaction-retry";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { authenticateTeacher } from "@/lib/middleware/auth";
+import { assertTeacherExamAccess, authenticateTeacher } from "@/lib/middleware/auth";
 import { prisma } from "@/lib/prisma";
 import { successResponse, errorResponse, safeErrorMessage } from "@/lib/response";
 import { AppError } from "@/lib/errors";
@@ -73,6 +73,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     return successResponse(exam);
   } catch (err: any) {
@@ -97,6 +98,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     if (exam.status === "ended" || exam.status === "archived") {
       return errorResponse("INVALID_STATE", "Ujian yang telah selesai atau diarsipkan tidak dapat diubah", 400);
@@ -326,7 +328,6 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         }
       }
     }
-
     return successResponse(updated);
   } catch (err: any) {
     if (err instanceof AppError) {
@@ -350,6 +351,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     if (!exam) {
       return errorResponse("NOT_FOUND", "Ujian tidak ditemukan", 404);
     }
+    assertTeacherExamAccess(teacher, exam);
 
     if (exam._count.students > 0 || exam.status === "active" || exam.status === "ended") {
       // Soft delete: status -> archived

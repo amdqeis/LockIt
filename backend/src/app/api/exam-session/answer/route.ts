@@ -278,7 +278,6 @@ export async function POST(req: NextRequest) {
       await assertStudentLeaseInTx(tx, student, current);
       assertWritableSessionInTx(current!);
       assertAssignedQuestions(current!.assignedQuestions, [questionId]);
-
       const [{ savedAt }] = await tx.$queryRaw<{ savedAt: Date }[]>`SELECT clock_timestamp() AS "savedAt"`;
       if (current!.exam.endTime && savedAt >= current!.exam.endTime) {
         throw new AppError("EXAM_TIME_EXPIRED", "Waktu ujian telah berakhir", 403);

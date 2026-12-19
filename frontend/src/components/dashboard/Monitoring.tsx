@@ -39,7 +39,7 @@ type Snapshot = {
 };
 
 type History = {
-  events: { id: string; eventType: string; timestamp: string }[];
+  events: { id: string; eventType: string; timestamp: string; metadata?: Record<string, unknown> | null }[];
   warnings: { id: string; message: string; sentAt: string }[];
   admissionHistory: { id: string; action: string; reason: string | null; createdAt: string }[];
 };
@@ -1221,8 +1221,8 @@ export function Monitoring() {
               <div className="proctor-exam-meta">
                 <h2>{snapshot.exam.title}</h2>
                 <p>
-                  {snapshot.exam.className || "Semua Kelas"} |{" "}
-                  {snapshot.exam.subjectName || "Mata Pelajaran"}
+                  {snapshot.exam.className || "Semua Kelas"}
+                  {snapshot.exam.subjectName ? ` | ${snapshot.exam.subjectName}` : ""}
                 </p>
               </div>
             </div>
@@ -1854,7 +1854,7 @@ export function Monitoring() {
                     {[
                       ...history.events.map((x) => ({
                         id: x.id,
-                        text: x.eventType.replaceAll("_", " "),
+                        text: violationLabels[x.eventType] || x.eventType.replaceAll("_", " "),
                         date: x.timestamp,
                       })),
                       ...history.warnings.map((x) => ({
