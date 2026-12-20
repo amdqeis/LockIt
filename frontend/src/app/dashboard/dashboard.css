@@ -6278,6 +6278,47 @@ math-field::part(menu-toggle) {
   box-shadow: none;
   padding-bottom: 6px;
 }
+.overview-schedule .overview-feed-empty {
+  margin: 0;
+  padding: 16px 20px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #686872;
+}
+.schedule-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  padding: 36px 20px;
+  color: #686872;
+}
+.schedule-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
+  border-radius: 12px;
+  background: #f3f2f7;
+  color: #604b99;
+}
+.schedule-empty strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1d1d24;
+  letter-spacing: -0.02em;
+}
+.schedule-empty p {
+  margin: 0;
+  max-width: 340px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #686872;
+}
 .overview-schedule h3 {
   margin: 0;
   padding: 18px 20px 6px;

@@ -297,7 +297,17 @@ function OverviewSchedule({ active, drafts }: { active: OverviewExamItem[]; draf
     groups.set(label, rows);
   }
 
-  if (!exams.length) return <p className="overview-feed-empty">Belum ada ujian.</p>;
+  if (!exams.length) {
+    return (
+      <div className="schedule-empty">
+        <span className="schedule-empty-icon" aria-hidden="true">
+          <Icon name="exam" size={20} />
+        </span>
+        <strong>Belum ada ujian</strong>
+        <p>Ujian yang sedang berlangsung atau terjadwal akan tampil di sini.</p>
+      </div>
+    );
+  }
   return <>
     <div className="schedule-tools">
       {filters.map(({ field, value }) => (
