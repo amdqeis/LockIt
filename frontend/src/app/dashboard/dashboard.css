@@ -6312,12 +6312,8 @@ math-field::part(menu-toggle) {
   color: #1d1d24;
   letter-spacing: -0.02em;
 }
-.schedule-empty p {
-  margin: 0;
-  max-width: 340px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #686872;
+.schedule-empty-action {
+  margin-top: 8px;
 }
 .overview-schedule h3 {
   margin: 0;

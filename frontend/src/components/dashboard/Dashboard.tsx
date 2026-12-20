@@ -304,7 +304,9 @@ function OverviewSchedule({ active, drafts }: { active: OverviewExamItem[]; draf
           <Icon name="exam" size={20} />
         </span>
         <strong>Belum ada ujian</strong>
-        <p>Ujian yang sedang berlangsung atau terjadwal akan tampil di sini.</p>
+        <Link href="/dashboard/ujian?create=true" className="staff-primary schedule-empty-action">
+          <Icon name="plus" size={15} /> Buat ujian
+        </Link>
       </div>
     );
   }
