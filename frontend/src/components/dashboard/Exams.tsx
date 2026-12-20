@@ -104,6 +104,68 @@ const initial: Form = {
 
 const stepNames = ["Informasi", "Pilih soal", "Aturan & Simpan"];
 
+function buildMonitoringUrl(examId: string, gradeLevelId?: string | null, classroomId?: string | null) {
+  const params = new URLSearchParams({ exam: examId });
+  if (gradeLevelId) params.set("gradeLevelId", gradeLevelId);
+  if (classroomId) params.set("classroomId", classroomId);
+  return `/dashboard/monitoring?${params.toString()}`;
+}
+
+function ExamAgenda({ groups, grades, now }: {
+  now: number;
+  groups: HierarchicalClassroom[];
+  grades: { id: string; name: string }[];
+}) {
+  const [grade, setGrade] = useState("");
+  const items = groups
+    .filter(group => !grade || group.gradeLevelId === grade)
+    .flatMap(group => group.subjects.flatMap(subject => subject.exams.map(exam => ({
+      group, exam, start: Date.parse(exam.scheduledStartAt || ""),
+    }))))
+    .filter(({ exam, start }) => exam.status === "active" || (exam.status === "draft" && start > now));
+  const sections = [
+    { label: "Berlangsung", rows: items.filter(item => item.exam.status === "active") },
+    { label: "Mendatang", rows: items.filter(item => item.exam.status === "draft").sort((a, b) => a.start - b.start) },
+  ];
+
+  return (
+    <aside className="exam-agenda" aria-label="Agenda ujian">
+      <h3><Icon name="clock" size={18} /> Agenda ujian <span aria-live="polite">{items.length}</span></h3>
+      <div className="exam-agenda-controls" role="group" aria-label="Tingkat agenda">
+        {[{ id: "", name: "Semua" }, ...grades].map(item => (
+          <button key={item.id} type="button" aria-pressed={grade === item.id} onClick={() => setGrade(item.id)}>
+            {item.name.replace(/^Tingkat\s+/i, "")}
+          </button>
+        ))}
+      </div>
+      <div className="exam-agenda-list" key={grade}>
+        {sections.map(({ label, rows }) => (
+          <section key={label} aria-label={label}>
+            <h4>{label}</h4>
+            {!rows.length && <p>Tidak ada ujian {label.toLowerCase()}.</p>}
+            {rows.map(({ exam, group, start }) => (
+              <Link key={exam.id} href={buildMonitoringUrl(exam.id, group.gradeLevelId, group.classroomId)}>
+                <strong>{exam.title}</strong>
+                <span>
+                  {group.className}
+                  {exam.status === "draft" && (
+                    <time dateTime={exam.scheduledStartAt || undefined}>
+                      {" · "}{new Date(start).toLocaleString("id-ID", {
+                        day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+                      })}
+                    </time>
+                  )}
+                </span>
+                <Icon name="arrow" size={16} />
+              </Link>
+            ))}
+          </section>
+        ))}
+      </div>
+    </aside>
+  );
+}
+
 export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -137,7 +199,9 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
 
   // View mode and groups
   const [viewMode, setViewMode] = useState<"hierarchy" | "flat">("hierarchy");
-  const [groups, setGroups] = useState<HierarchicalClassroom[]>([]);
+  const [{ groups, fetchedAt }, setOverview] = useState<{ groups: HierarchicalClassroom[]; fetchedAt: number }>(
+    { groups: [], fetchedAt: 0 }
+  );
   const [groupsLoading, setGroupsLoading] = useState(false);
   const { selectedGradeId, selectedClassroomId, setSelectedGradeId, setSelectedClassroomId } = useHierarchyNavigation();
 
@@ -251,14 +315,7 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
     return params.toString();
   }, [filter, filters, cursors, cursorIndex, viewMode, selectedClassroomId, selectedGradeId, classrooms]);
 
-  const reload = useCallback(async (force = false) => {
-    const request = ++requestNumber.current;
-    const currentKey = `/api/exams?${parameters}`;
-    const cached = queryCache.get<{ items: Exam[]; nextCursor: string | null }>(currentKey);
-    if (!cached || force) {
-      if (!shown.length) setListLoading(true);
-    }
-
+  const loadGroups = useCallback(async () => {
     const groupParams = new URLSearchParams();
     if (filter.trim()) groupParams.set("search", filter.trim());
     if (filters.gradeLevelId) groupParams.set("gradeLevelId", filters.gradeLevelId);
@@ -268,6 +325,20 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
     if (filters.semester) groupParams.set("semester", filters.semester);
     if (filters.category) groupParams.set("category", filters.category);
     if (filters.status) groupParams.set("status", filters.status);
+    const data = await staffApi<HierarchicalClassroom[] | { groups: HierarchicalClassroom[] }>(
+      `/api/exams/groups?${groupParams}`
+    );
+    const groups = Array.isArray(data) ? data : data?.groups;
+    return { groups: Array.isArray(groups) ? groups : [], fetchedAt: Date.now() };
+  }, [filter, filters]);
+
+  const reload = useCallback(async (force = false) => {
+    const request = ++requestNumber.current;
+    const currentKey = `/api/exams?${parameters}`;
+    const cached = queryCache.get<{ items: Exam[]; nextCursor: string | null }>(currentKey);
+    if (!cached || force) {
+      if (!shown.length) setListLoading(true);
+    }
 
     try {
       setGroupsLoading(true);
@@ -277,14 +348,13 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
           () => staffApi<{ items: Exam[]; nextCursor: string | null }>(currentKey),
           60000
         ),
-        staffApi<HierarchicalClassroom[]>(`/api/exams/groups?${groupParams}`),
+        loadGroups(),
       ]);
 
       if (request === requestNumber.current) {
         setShown(data.items);
         setNextCursor(data.nextCursor);
-        const rawGroups = (groupData as { groups?: HierarchicalClassroom[] })?.groups ?? groupData;
-        setGroups(Array.isArray(rawGroups) ? rawGroups : []);
+        setOverview(groupData);
         setError("");
       }
     } catch (e) {
@@ -295,7 +365,32 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
         setGroupsLoading(false);
       }
     }
-  }, [parameters, filter, filters, shown.length]);
+  }, [parameters, loadGroups, shown.length]);
+
+  useEffect(() => {
+    if (selectedGradeId || isCreating || editing || groupsLoading) return;
+    let disposed = false;
+    let pending = false;
+    const refresh = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
+      try {
+        const data = await loadGroups();
+        if (!disposed) setOverview(data);
+      } catch {
+        // Keep the last successful overview until the next refresh.
+      } finally {
+        pending = false;
+      }
+    };
+    const timer = window.setInterval(refresh, 30000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [selectedGradeId, isCreating, editing, groupsLoading, loadGroups]);
 
   useEffect(() => {
     const url = new URLSearchParams(parameters);
@@ -1500,16 +1595,19 @@ export function Exams({ teacherRole }: { teacherRole?: "ADMIN" | "TEACHER" } = {
           </div>
         ) : !selectedGradeId ? (
           /* TAHAP 1: PILIHAN TINGKATAN (STYLE OVERVIEW CARDS) */
-          <div>
-            <div className="drilldown-grid">
-              {gradeLevelExamStats.map((gl, index) => <HierarchyCard key={gl.id} index={index} name={`Tingkat ${gl.name}`} count={`${gl.totalExams} ujian`} detail={`${gl.totalClasses} kelas · ${gl.activeExams} berlangsung`} onClick={() => setSelectedGradeId(gl.id)} />)}
-            </div>
-            {gradeLevelExamStats.length === 0 && (
-              <div className="staff-empty">
-                <h3>Belum ada tingkatan</h3>
-                <p>Tambahkan tingkatan terlebih dahulu di menu Kelas &amp; Mapel.</p>
+          <div className="exam-overview">
+            <ExamAgenda groups={groups} grades={gradeLevelExamStats} now={fetchedAt} />
+            <div>
+              <div className="drilldown-grid">
+                {gradeLevelExamStats.map((gl, index) => <HierarchyCard key={gl.id} index={index} name={`Tingkat ${gl.name}`} count={`${gl.totalExams} ujian`} detail={`${gl.totalClasses} kelas · ${gl.activeExams} berlangsung`} onClick={() => setSelectedGradeId(gl.id)} />)}
               </div>
-            )}
+              {gradeLevelExamStats.length === 0 && (
+                <div className="staff-empty">
+                  <h3>Belum ada tingkatan</h3>
+                  <p>Tambahkan tingkatan terlebih dahulu di menu Kelas &amp; Mapel.</p>
+                </div>
+              )}
+            </div>
           </div>
         ) : !selectedClassGroup ? (
           /* TAHAP 2: PILIHAN KELAS DI TINGKAT TERPILIH */

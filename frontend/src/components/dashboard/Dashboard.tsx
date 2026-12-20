@@ -114,14 +114,21 @@ export function Dashboard() {
       <LayoutGroup id="dashboard-navigation">{[{ label: "RUANG KERJA", items: visible.filter(item => ["overview", "ujian", "bank-soal", "kelas-mapel"].includes(item.id)) }, { label: "PENGELOLAAN", items: visible.filter(item => ["monitoring", "hasil", "siswa", "guru"].includes(item.id)) }].map(group => <div key={group.label}><p className="staff-nav-label">{group.label}</p><nav aria-label={group.label}>{group.items.map(item => <MotionLink key={item.id} href={item.path} onClick={() => setNavOpen(false)} aria-current={section === item.id ? "page" : undefined} className={`staff-nav-link ${section === item.id ? "active" : ""}`} whileHover={reduce ? undefined : { x: 2 }} whileTap={reduce ? undefined : { scale: .98 }} transition={{ duration: reduce ? 0 : .14 }} {...getPrefetchProps(item.path, router)}>{section === item.id && <motion.span className="staff-nav-active" layoutId="dashboard-nav-active" transition={reduce ? { duration: 0 } : motionTokens.navSpring} />}<Icon name={item.icon} /><span>{item.label}</span></MotionLink>)}</nav></div>)}</LayoutGroup>
       <MotionButton className="staff-profile staff-profile-trigger" onClick={() => { setNavOpen(false); setProfileOpen(true); }}><span className="staff-avatar">{teacher.fullName.split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase()}</span><span><strong>{teacher.fullName}</strong><small>{teacher.role === "ADMIN" ? "Administrator" : "Guru"}</small></span><span aria-hidden="true">⌄</span></MotionButton>
     </aside>
-    <main className="staff-main"><header className="staff-header"><div><MotionButton ref={menuRef} aria-expanded={navOpen} className="staff-menu" aria-label="Buka navigasi" onClick={() => setNavOpen(true)}><Icon name="menu" /></MotionButton><h1>{section === "overview" ? "Dashboard Guru" : current.label}</h1>{section !== "overview" && <p>Kelola kegiatan ujian Anda.</p>}</div><DashboardTools teacher={teacher} menus={visible} onTeacher={setTeacher} onLogout={() => void logout()} profileOpen={profileOpen} closeProfile={() => setProfileOpen(false)}/></header>
+    <main className="staff-main">
+      {process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_EXAM_PREVIEW === "1" && (
+        <div className="exam-preview-banner">Data simulasi · Tampilan baca saja</div>
+      )}<header className="staff-header"><div><MotionButton ref={menuRef} aria-expanded={navOpen} className="staff-menu" aria-label="Buka navigasi" onClick={() => setNavOpen(true)}><Icon name="menu" /></MotionButton><h1>{section === "overview" ? "Dashboard Guru" : current.label}</h1>{section !== "overview" && <p>Kelola kegiatan ujian Anda.</p>}</div><DashboardTools teacher={teacher} menus={visible} onTeacher={setTeacher} onLogout={() => void logout()} profileOpen={profileOpen} closeProfile={() => setProfileOpen(false)}/></header>
       <motion.div className="staff-content" key={section} initial={reduce ? false : pageVariants.initial} animate={pageVariants.animate} exit={reduce ? undefined : pageVariants.exit} transition={{ duration: reduce ? 0 : motionTokens.duration.normal, ease: motionTokens.ease }}>
         <ErrorText error={error} />{section === "overview" ? <Overview /> : section === "ujian" ? <Exams teacherRole={teacher.role} /> : section === "bank-soal" ? <Banks teacherId={teacher.id} /> : section === "kelas-mapel" ? <AcademicManagement teacherRole={teacher.role} /> : section === "monitoring" ? <Monitoring /> : section === "hasil" ? <Results /> : section === "siswa" ? (teacher.role === "ADMIN" ? <Students /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : section === "guru" ? (teacher.role === "ADMIN" ? <Teachers /> : <p>Bagian ini hanya tersedia untuk administrator.</p>) : null}
       </motion.div>
     </main>
   </div>;
 }
+type ScheduleGrade = { gradeLevel: { name: string } | null };
+
 type OverviewExamItem = {
+  classroom?: ScheduleGrade | null;
+  subjectFolder?: ScheduleGrade | null;
   id: string;
   title: string;
   status: string;
@@ -184,6 +191,180 @@ function formatScheduleBadge(iso?: string | null) {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+const scheduleFields = ["Tingkat", "Kelas", "Mata pelajaran"] as const;
+type ScheduleField = typeof scheduleFields[number];
+type ScheduleFilter = { field: ScheduleField; value: string };
+
+function scheduleValue(exam: OverviewExamItem, field: ScheduleField) {
+  if (field === "Tingkat") return exam.classroom?.gradeLevel?.name || exam.subjectFolder?.gradeLevel?.name || "Tanpa tingkat";
+  if (field === "Kelas") return exam.className || "Semua kelas";
+  return exam.subjectName || "Tanpa mata pelajaran";
+}
+
+const schedulePageSize = 5;
+
+function OverviewSchedule({ active, drafts }: { active: OverviewExamItem[]; drafts: OverviewExamItem[] }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const [filters, setFilters] = useState<ScheduleFilter[]>([]);
+  const [limit, setLimit] = useState(schedulePageSize);
+  const listRef = useRef<HTMLDivElement>(null);
+  const reduceMotion = useReducedMotion();
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      if (menu.current?.open && !menu.current.contains(event.target as Node)) menu.current.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, []);
+
+  const exams = [...active, ...drafts];
+  const visible = exams.filter(exam => scheduleFields.every(field => {
+    const selected = filters.filter(filter => filter.field === field);
+    return !selected.length || selected.some(filter => filter.value === scheduleValue(exam, field));
+  }));
+  const entries = visible.slice(0, limit);
+  const hasMore = entries.length < visible.length;
+  function resetList() {
+    setLimit(schedulePageSize);
+    listRef.current?.scrollTo(0, 0);
+  }
+  function loadMore() {
+    const list = listRef.current;
+    if (!list || !hasMore) return;
+    const start = list.scrollHeight;
+    setLimit(limit + schedulePageSize);
+    requestAnimationFrame(() => {
+      if (list !== listRef.current) return;
+      const added = Array.from(list.querySelectorAll(".schedule-entry")).slice(entries.length);
+      if (!added.length) return;
+      if (!reduceMotion) {
+        added.forEach((row, index) => row.animate(
+          [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 260, delay: index * 45, easing: "ease-out", fill: "backwards" }
+        ));
+      }
+      list.scrollTo({ top: start - 54, behavior: reduceMotion ? "instant" : "smooth" });
+    });
+  }
+  function toggle(field: ScheduleField, value: string) {
+    resetList();
+    setFilters(current => {
+      const rest = current.filter(filter => filter.field !== field || filter.value !== value);
+      return rest.length === current.length ? [...current, { field, value }] : rest;
+    });
+  }
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  const groups = new Map<string, { exam: OverviewExamItem; timing: string; stamp: string; overdue: boolean }[]>();
+  for (const exam of entries) {
+    const running = exam.status === "active";
+    const date = new Date((running ? exam.startTime : exam.scheduledStartAt) || "");
+    const valid = Number.isFinite(date.getTime());
+    const time = valid ? date.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) : "";
+    let label = "Belum terjadwal";
+    let timing = "";
+    const overdue = !running && date.getTime() < now;
+    if (running) {
+      label = "Berlangsung";
+      timing = time ? "Mulai " + time : "";
+    } else if (overdue) {
+      label = "Terlambat";
+      const minutes = Math.floor((now - date.getTime()) / 60000);
+      const day = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+      const days = (day(today) - day(date)) / 86400000;
+      timing = "Lewat " + (days ? days + " hari"
+        : minutes >= 60 ? Math.floor(minutes / 60) + " jam" : minutes ? minutes + " menit" : "<1 menit");
+    } else if (valid) {
+      label = date.toDateString() === today.toDateString() ? "Hari ini"
+        : date.toDateString() === tomorrow.toDateString() ? "Besok"
+        : date.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
+      timing = "Pukul " + time;
+    }
+    const rows = groups.get(label) ?? [];
+    const dayLabel = valid ? date.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "short" }) : "";
+    const stamp = overdue ? dayLabel + " · " + time : dayLabel;
+    rows.push({ exam, timing, stamp, overdue });
+    groups.set(label, rows);
+  }
+
+  if (!exams.length) return <p className="overview-feed-empty">Belum ada ujian.</p>;
+  return <>
+    <div className="schedule-tools">
+      {filters.map(({ field, value }) => (
+        <button key={JSON.stringify([field, value])} type="button" aria-label={`Hapus ${field} ${value}`} onClick={() => toggle(field, value)}>
+          <span>{field}</span> {value} <Icon name="close" size={13} />
+        </button>
+      ))}
+      <details ref={menu} onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+        }
+      }}>
+        <summary><Icon name="plus" size={14} />Tambah filter</summary>
+        <div className="schedule-options">
+          {scheduleFields.map(field => (
+            <div role="group" aria-label={field} key={field}>
+              <span>{field}</span>
+              {Array.from(new Set(exams.map(exam => scheduleValue(exam, field))))
+                .sort((a, b) => a.localeCompare(b, "id", { numeric: true }))
+                .map(value => (
+                  <button type="button" key={value} onClick={() => {
+                    toggle(field, value);
+                    if (menu.current) {
+                      menu.current.open = false;
+                      menu.current.querySelector("summary")?.focus({ preventScroll: true });
+                    }
+                  }}
+                    aria-pressed={filters.some(filter => filter.field === field && filter.value === value)}>
+                    {value}<Icon name="check" size={14} />
+                  </button>
+                ))}
+            </div>
+          ))}
+        </div>
+      </details>
+      {!!filters.length && <button type="button" className="schedule-clear" onClick={() => { resetList(); setFilters([]); }}>Hapus semua</button>}
+      <small aria-live="polite">{visible.length} dari {exams.length} ujian</small>
+    </div>
+    <div ref={listRef} className={visible.length > schedulePageSize ? "schedule-scroll is-paged" : "schedule-scroll"} role="region" aria-label="Daftar jadwal ujian" tabIndex={0}>
+      {groups.size ? Array.from(groups, ([label, rows]) => (
+        <section key={label} aria-label={label}>
+          <h3>{label}</h3>
+          {rows.map(({ exam, timing, stamp, overdue }) => (
+            <div className="schedule-entry" key={exam.id}>
+              <div className="schedule-name">
+                <strong>{exam.title}</strong>
+                <small>{[exam.className || "Semua kelas", exam.subjectName].filter(Boolean).join(" · ")}</small>
+              </div>
+              <span className="schedule-time">
+                {stamp && <small>{stamp}</small>}
+                <span className={overdue ? "schedule-late" : ""}>{timing}</span>
+              </span>
+              <Link href={`/dashboard/monitoring?exam=${encodeURIComponent(exam.id)}`} aria-label={`Pantau ${exam.title}`}>
+                <Icon name="monitor" size={16} /><span>Pantau</span>
+              </Link>
+            </div>
+          ))}
+        </section>
+      )) : <p className="overview-feed-empty">{filters.length ? "Tidak ada ujian yang cocok." : "Belum ada ujian."}</p>}
+      {visible.length > schedulePageSize && (
+        <button type="button" className="schedule-more" onClick={hasMore ? loadMore : resetList}>
+          {hasMore ? "Muat lebih banyak" : "Tampilkan lebih sedikit"}
+        </button>
+      )}
+    </div>
+  </>;
 }
 
 function Overview() {
@@ -445,77 +626,8 @@ function Overview() {
       </div>
 
       <div className="overview-bento-bottom">
-        <motion.div className="overview-card overview-feed" {...cardAppear(0.175)}>
-          <div className="overview-feed-head">
-            <div>
-              <h3>Dalam persiapan &amp; terjadwal</h3>
-              <p className="overview-feed-subtitle">
-                Ujian draft yang akan datang beserta kesiapan soal &amp; jadwal
-              </p>
-            </div>
-            <MotionLink
-              href="/dashboard/ujian"
-              className="overview-heading-link"
-              whileHover={reduce ? undefined : { x: 2 }}
-              whileTap={reduce ? undefined : { scale: 0.98 }}
-              {...getPrefetchProps("/dashboard/ujian", router)}
-            >
-              Kelola semua <Icon name="arrow" size={14} />
-            </MotionLink>
-          </div>
-
-          {!actions ? (
-            !summaryError && <DashboardSkeleton />
-          ) : drafts.length > 0 ? (
-            <div className="overview-feed-list">
-              {drafts.map((exam, index) => {
-                const questionCount = exam.questionCount ?? exam._count?.questions ?? 0;
-                const scheduleText = formatScheduleBadge(exam.scheduledStartAt);
-                const badgeTone =
-                  questionCount === 0 ? "is-empty-q" : scheduleText ? "is-scheduled" : "is-ready";
-                const badgeLabel =
-                  questionCount === 0 ? "Belum ada soal" : scheduleText || "Siap dimulai";
-                const subParts = [
-                  exam.className || "Semua Kelas",
-                  exam.subjectName,
-                  `${questionCount} soal`,
-                ].filter(Boolean);
-
-                return (
-                  <motion.div
-                    key={exam.id}
-                    initial={reduce ? false : { opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={
-                      reduce
-                        ? { duration: 0 }
-                        : { duration: 0.22, delay: 0.2 + Math.min(index, 5) * 0.04, ease: motionTokens.ease }
-                    }
-                  >
-                    <MotionLink
-                      className="overview-feed-row"
-                      href="/dashboard/ujian"
-                      whileHover={reduce ? undefined : { x: 3 }}
-                      whileTap={reduce ? undefined : { scale: 0.995 }}
-                      transition={motionTokens.spring}
-                      {...getPrefetchProps("/dashboard/ujian", router)}
-                    >
-                      <span className="overview-feed-details">
-                        <strong>{exam.title}</strong>
-                        <small>{subParts.join(" · ")}</small>
-                      </span>
-                      <span className={`overview-feed-badge ${badgeTone}`}>{badgeLabel}</span>
-                    </MotionLink>
-                  </motion.div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="overview-feed-empty">
-              Belum ada ujian dalam persiapan.{" "}
-              <Link href="/dashboard/ujian?create=true">Buat ujian baru</Link>
-            </p>
-          )}
+        <motion.div className="overview-card overview-schedule" {...cardAppear(0.175)}>
+          {actions && <OverviewSchedule active={activeList} drafts={drafts} />}
         </motion.div>
 
         <motion.div

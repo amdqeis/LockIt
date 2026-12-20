@@ -378,3 +378,20 @@
 - Keputusan: Gunakan batch autosave `POST /api/exam-session/answer` (maksimal 50 edit per batch dengan `editId`/`baseEditId` dan upsert set-based SQL) serta submit atomik opsional `{edits}` pada `POST /api/exam-session/submit` yang menyimpan sisa edit, status `submitted`, dan satu `grading_jobs` dalam satu transaksi dengan pengecekan deadline berbasis waktu PostgreSQL sesudah kunci baris peserta (`lockExamStudent`). Ganti transaksi `Serializable` pada proctoring/recover dengan kunci per-peserta dan `maxWait: 15_000`, selaraskan Engine.IO `pingInterval`/`pingTimeout` menjadi `25s`/`20s`, serta gunakan `connection_limit=10` pada satu proses.
 - Alasan: Menghilangkan error `P2028`/SSI lintas peserta, kehilangan jawaban tertunda saat submit, konflik versi diam-diam, dan putus koneksi socket tak terduga pada beban 1.000 peserta tanpa menambah Redis/message broker atau migrasi skema baru.
 - Ditolak: Tetap memakai `Serializable` global pada proctoring/recover, upsert Prisma per-soal di dalam loop, memindahkan antrean ke layanan eksternal baru, atau menurunkan `connection_limit` ke 2–6 (memicu antrean 429 pada `reconnect_join`).
+
+### 2026-12-20 — Status agenda ujian
+
+- Agenda dan kartu tingkat memakai respons `/api/exams/groups` yang sama agar daftar lengkap meski tabel dipaginasi. Jadwal mendatang hanya mencakup draf dengan waktu mulai di masa depan.
+- Status berlangsung mengikuti server karena waktu jadwal saja tidak membuktikan ujian sudah dimulai. Pemeriksaan berkala berhenti saat tab tersembunyi atau guru membuka detail untuk membatasi permintaan.
+
+### 2026-12-20 — Waktu pada Overview
+
+- Keterlambatan lintas tanggal mengikuti hari kalender lokal agar konsisten dengan Hari ini dan Besok. Durasi 24 jam penuh dapat mengurangi angka satu hari jika jam jadwal lebih siang daripada waktu sekarang.
+
+### 2026-12-20 — Filter jadwal Overview
+
+- Ambil tingkat dari relasi kelas dengan cadangan relasi mata pelajaran. Menebak dari nama kelas tidak andal untuk data lama.
+- Beberapa pilihan pada kategori yang sama memperluas hasil. Antar kategori harus sama-sama cocok agar kelas dan mapel dapat mempersempit pilihan tingkat.
+
+### 2026-12-20 — Pratinjau ujian
+- Gunakan fixture HTTP lokal tanpa seed agar data simulasi tidak masuk ke database bersama. Jalankan dari frontend dengan `TZ=Asia/Jakarta node tests/exam-preview.cjs` dan di terminal terpisah `NEXT_PUBLIC_EXAM_PREVIEW=1 NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:3011 INTERNAL_BACKEND_URL=http://127.0.0.1:3011 EDUQUAS_FRONTEND_DIST_DIR=.next-pull-ring npm exec -- next dev -H 127.0.0.1 -p 3010`.

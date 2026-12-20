@@ -120,3 +120,25 @@
 - Perbaikan pasca-verifikasi di checkout ini: `flushBatch` kini mendukung pengurasan > 50 draft selama `submit()` sambil tetap membekukan input baru (`session/page.tsx`), dan `Monitoring.tsx` mendengarkan event `student_violation_batch`. Verifikasi `tsc --noEmit --incremental false`, `npm run lint`, `exam-draft.test.ts` (3/3), dan `git diff --check` lulus.
 - Integrasi cabang `feat/capacity-1000-integrated`: menggabungkan working tree `seal` (perbaikan pasca-verifikasi frontend & `load-grading.ts`), `pleco` (perbaikan reconnect/heartbeat sweep & `load-exam.ts`), dan `spirula` (Node submit adapter di `server.ts` & `exam-submission.ts`).
 - Verifikasi pasca-integrasi: `backend` `tsc --noEmit` + 25/25 unit test (`batch-autosave-submit.test.ts`, `audit-improvements.test.ts`, `admission-rate-limit.test.ts`, `student-answer.test.ts`), `frontend` `tsc --noEmit --incremental false` + `npm run lint` + `exam-draft.test.ts` (3/3), dan `git diff --check` lulus. Worker agent LockIt yang sudah selesai/berhenti juga telah di-release.
+- Agenda mengikuti pencarian dan filter utama. Pilihan tingkat hanya memfilter agenda.
+- Tab Semua dan per tingkat hanya mengubah isi agenda. Nama kelas ditampilkan di setiap baris ujian.
+- Chromium di port 3000 dengan API simulasi lulus pada enam lebar layar 320–1440 px, termasuk posisi panel kiri, tab, pembaruan status dan navigasi kartu.
+- Port 3000 memakai worktree seal. Data nyata dan produksi belum diuji.
+- Overview memakai batas API saat ini, maksimal enam ujian aktif dan enam draf. Kelompok tanpa data tidak ditampilkan.
+- Waktu jadwal mengikuti zona waktu browser. Ujian aktif memakai waktu mulai, draf memakai jadwal.
+- Pengujian Chromium memakai API simulasi di port 3000, tanpa koneksi ke database nyata.
+- Filter jadwal hanya mencakup ujian di ringkasan Overview. Pilihan tidak mengubah kartu metrik.
+- Chromium dengan data simulasi di port 3000 lulus untuk kombinasi filter, penghapusan, hari dan jam pada 1440/1024/390/320 px.
+- Type-check kedua aplikasi dan ESLint Dashboard lulus. Filter belum diuji menggunakan sesi guru nyata.
+- Pratinjau baca saja memakai port 3010 dan API simulasi 3011, terpisah dari 3000/3001. Jadwal dihitung saat proses fixture dimulai.
+- Chromium memeriksa penutupan popup dan pemulihan daftar 1440/390/320 px serta membuka Ujian, Monitoring dan Hasil. API simulasi menolak penulisan.
+- Simulasi tidak menjalankan sesi siswa nyata, sinkronisasi socket, ekspor atau perubahan status.
+- Jadwal Overview memuat lima ujian per langkah dari data ringkasan yang tersedia. Filter berlaku sebelum pembatasan.
+- Uji Chromium di port 3010 pada 1440/390/320 px memastikan tinggi panel tetap saat jumlah baris bertambah dari lima ke sembilan.
+- Pengembalian ke lima baris dan reset posisi gulir setelah pemfilteran juga lulus.
+- Pratinjau Overview di port 3010 menyediakan 12 ujian aktif atau draf untuk menguji dua kali pemuatan tambahan. Batas API asli tetap berlaku di port 3000.
+- Chromium 1440/390/320 px memverifikasi urutan 5, 10, 12, kembali ke 5, posisi gulir antara dan tinggi tetap setelah animasi masuk selesai.
+- Tombol berikutnya berada di ujung daftar. Preferensi pengurangan gerak menonaktifkan animasi.
+- Scrollbar dashboard mengikuti gaya jadwal pada area gulir vertikal dan horizontal. Mode kontras tinggi tetap memakai pengaturan aksesibilitas.
+- Chromium memverifikasi warna pada halaman, sidebar, menu filter, jadwal dan agenda. Radix diuji di checkout utama dengan API simulasi.
+- Gaya tidak aktif di halaman peserta. Firefox dan Safari belum diuji.
