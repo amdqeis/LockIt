@@ -77,6 +77,8 @@ jobs:
           push: true
           tags: ${{ steps.meta-frontend.outputs.tags }}
           labels: ${{ steps.meta-frontend.outputs.labels }}
+          build-args: |
+            NEXT_PUBLIC_BACKEND_URL=${{ vars.NEXT_PUBLIC_BACKEND_URL }}
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
@@ -104,6 +106,10 @@ jobs:
           script_stop: true
           script: |
             set -eu
+            if ! hostname -I | tr ' ' '\n' | grep -Fxq '147.93.81.40'; then
+              echo "Unexpected deployment target."
+              exit 1
+            fi
             cd /srv/app/EduQuas
             git fetch origin production
             git checkout production
@@ -117,4 +123,3 @@ jobs:
             docker compose run --rm --no-deps backend node scripts/migrate-deploy.mjs
             docker compose up -d --remove-orphans --wait --wait-timeout 180
             docker compose ps
-            docker image prune -f

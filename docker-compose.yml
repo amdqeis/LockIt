@@ -1,6 +1,6 @@
 services:
   backend:
-    image: ${REGISTRY:-ghcr.io/amdqeis/lockit}/backend:${IMAGE_TAG:-latest}
+    image: ghcr.io/amdqeis/lockit/backend:${IMAGE_TAG:?IMAGE_TAG must be set}
     container_name: eduquas_backend
     env_file:
       - ./backend/.env
@@ -32,7 +32,7 @@ services:
       - caddy_net
 
   frontend:
-    image: ${REGISTRY:-ghcr.io/amdqeis/lockit}/frontend:${IMAGE_TAG:-latest}
+    image: ghcr.io/amdqeis/lockit/frontend:${IMAGE_TAG:?IMAGE_TAG must be set}
     container_name: eduquas_frontend
     environment:
       NODE_ENV: production

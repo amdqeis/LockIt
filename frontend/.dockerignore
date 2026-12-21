@@ -4,6 +4,7 @@ node_modules
 .cache
 .env
 .env.*
+!.env.example
 *.tsbuildinfo
 npm-debug.log*
 .DS_Store

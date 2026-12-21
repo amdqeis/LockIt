@@ -1,5 +1,11 @@
 # Keputusan
 
+### 2026-12-21 — Image-based CI/CD EduQuas
+- Keputusan: Tetapkan image Compose ke GHCR dan wajibkan `IMAGE_TAG`; kirim `NEXT_PUBLIC_BACKEND_URL` sebagai Docker build arg dari GitHub Actions Variables, sementara rahasia backend dibaca dari env runtime server.
+- Keputusan: Kecualikan env dari konteks kedua image, hapus image prune, dan periksa alamat IP VPS sebelum menjalankan deploy.
+- Alasan: Tag wajib memilih image untuk commit yang sedang dirilis; build arg URL publik tersedia saat Next.js membundel frontend; guard host dan retensi image lama menjaga target serta rollback.
+- Ditolak: Fallback `latest`, menyalin file env ke image, atau pruning image lama saat deploy.
+
 ### 2026-11-08 — Penanda soal dan navigasi ujian
 - Keputusan: Penanda “Periksa lagi” disimpan berdasarkan ujian dan siswa di browser; navigasi ponsel berbentuk deretan horizontal.
 - Alasan: Siswa dapat kembali ke soal yang ditandai tanpa perubahan kontrak backend dan tetap memiliki ruang baca di ponsel.

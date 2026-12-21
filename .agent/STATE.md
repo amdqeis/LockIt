@@ -142,3 +142,8 @@
 - Scrollbar dashboard mengikuti gaya jadwal pada area gulir vertikal dan horizontal. Mode kontras tinggi tetap memakai pengaturan aksesibilitas.
 - Chromium memverifikasi warna pada halaman, sidebar, menu filter, jadwal dan agenda. Radix diuji di checkout utama dengan API simulasi.
 - Gaya tidak aktif di halaman peserta. Firefox dan Safari belum diuji.
+
+- Migrasi image-based CI/CD disiapkan di atas `production`: image GHCR ditag dari `IMAGE_TAG`, URL backend publik frontend diberikan saat build, dan env dikecualikan dari konteks Docker.
+- Workflow deploy dibatasi agar hanya melanjutkan bila host SSH memiliki IP `147.93.81.40`; prune image dihapus agar image lama tetap tersedia.
+- Build frontend, type-check frontend, lint frontend/backend, dan parse YAML Compose/workflow lulus. Build/type-check backend lokal gagal karena npm memblokir skrip instalasi Prisma sehingga client tidak tergenerate.
+- Compose config belum bisa dijalankan karena Docker Compose tidak terpasang. Commit dan push masih menunggu pemeriksaan diff akhir.
