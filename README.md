@@ -1,4 +1,4 @@
-# LockIt (EduQuas)
+# EduQuas
 
 Online examination platform with web-based browser proctoring (`eduquas-monorepo` / EduQuas).
 
@@ -17,7 +17,7 @@ Online examination platform with web-based browser proctoring (`eduquas-monorepo
 - **Frontend**: Next.js participant portal (TypeScript, Tiptap)
 - **Backend**: Node.js, TypeScript, Next.js API/server, Prisma ORM
 - **Database**: PostgreSQL (optional Redis)
-- **Deployment**: Docker Compose (`ghcr.io/amdqeis/lockit`)
+- **Deployment**: Docker Compose (`ghcr.io/amdqeis/eduquas`)
 
 ## Project Structure
 
